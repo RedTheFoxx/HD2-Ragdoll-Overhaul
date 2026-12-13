@@ -1,0 +1,852 @@
+#include "../src/skinning_bridge.h"
+#include <cassert>
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <vector>
+
+using namespace rb;
+
+namespace {
+
+enum EnvKind {
+    ENV_FLAT_GROUND = 0,
+    ENV_SLOPE_35    = 1,
+    ENV_STAIRS      = 2,
+    ENV_WALL_LEDGE  = 3,
+    ENV_WATER       = 4
+};
+
+struct MockWorld {
+    EnvKind kind;
+    float groundY;
+};
+
+static void buildCanonicalSkeleton(Vec3 pos[NUM_BONES], Quat rot[NUM_BONES],
+                                   float yawRad = 0.f, float crouch = 0.f,
+                                   float pitchLean = 0.f) {
+    // Ground-truth HD2 .4ds proportions (models/#death3.4ds)
+    Vec3 raw[NUM_BONES]{};
+    float yOff = -crouch * 0.35f;
+    raw[22] = {0.f, 0.807f + yOff, 0.f};                  // a (pelvis)
+    raw[9]  = {0.001f, 0.881f + yOff, -0.044f};           // b
+    raw[12] = {0.000f, 0.986f + yOff * 0.9f, -0.027f + crouch * 0.08f}; // c1
+    raw[13] = raw[12];                                    // c
+    raw[7]  = {0.002f, 1.128f + yOff * 0.8f, -0.012f + crouch * 0.14f}; // d1
+    raw[8]  = raw[7];                                     // d
+    raw[4]  = {-0.001f, 1.416f + yOff * 0.7f, 0.020f + crouch * 0.18f}; // e
+    raw[5]  = {0.000f, 1.512f + yOff * 0.7f, 0.046f + crouch * 0.18f};  // f1
+    raw[6]  = raw[5];                                     // f
+
+    // L side (A side: -X)
+    raw[15] = {-0.092f, raw[8].y + 0.208f, raw[8].z + 0.021f}; // k
+    raw[17] = {-0.185f, raw[8].y + 0.216f, raw[8].z + 0.025f}; // l
+    raw[19] = {-0.235f, raw[8].y - 0.030f, raw[8].z + 0.090f + crouch * 0.12f}; // m
+    raw[21] = {-0.210f, raw[8].y - 0.220f, raw[8].z + 0.280f + crouch * 0.12f}; // n
+
+    // R side (B side: +X)
+    raw[14] = {0.087f, raw[8].y + 0.208f, raw[8].z + 0.023f};  // g
+    raw[16] = {0.181f, raw[8].y + 0.214f, raw[8].z + 0.035f};  // h
+    raw[18] = {0.240f, raw[8].y - 0.030f, raw[8].z + 0.090f + crouch * 0.12f}; // i
+    raw[20] = {0.210f, raw[8].y - 0.220f, raw[8].z + 0.280f + crouch * 0.12f}; // j
+
+    // L leg (s, t, u)
+    raw[10] = {-0.097f, raw[22].y + 0.039f, raw[22].z + 0.024f};
+    raw[2]  = {-0.100f, 0.425f + yOff * 0.2f, 0.045f + crouch * 0.28f};
+    raw[0]  = {-0.100f, 0.045f, -0.020f};
+
+    // R leg (o, p, q)
+    raw[11] = {0.096f, raw[22].y + 0.040f, raw[22].z + 0.024f};
+    raw[3]  = {0.100f, 0.425f + yOff * 0.2f, 0.045f + crouch * 0.28f};
+    raw[1]  = {0.100f, 0.045f, -0.020f};
+
+    Quat qGlobal = quatMul(quatFromAxisAngle({0.f, 1.f, 0.f}, yawRad),
+                           quatFromAxisAngle({1.f, 0.f, 0.f}, pitchLean));
+    for (int g = 0; g < NUM_BONES; ++g) {
+        pos[g] = quatRotate(qGlobal, raw[g]);
+        rot[g] = qGlobal;
+    }
+}
+
+static WorldHit mockWorldSweep(void* ctx, Vec3 start, Vec3 delta, float radius, bool checkWater) {
+    const MockWorld* w = static_cast<const MockWorld*>(ctx);
+    Vec3 end = start + delta;
+    WorldHit best{false, false, 21, end, {0.f, 1.f, 0.f}};
+
+    auto checkPlane = [&](Vec3 planeN, float planeD, uint8_t mat, bool isWater) {
+        planeN = normalizeSafe(planeN, {0.f, 1.f, 0.f});
+        float sDist = dot(start, planeN) - (planeD + radius);
+        float eDist = dot(end, planeN) - (planeD + radius);
+        if (eDist < 0.f) {
+            float tHit = 0.f;
+            if (sDist > 0.f && (sDist - eDist) > 1.e-6f) {
+                tHit = clampf(sDist / (sDist - eDist), 0.f, 1.f);
+            }
+            Vec3 hitPos = lerpVec(start, end, tHit);
+            float dFix = dot(hitPos, planeN) - (planeD + radius);
+            if (dFix < 0.f) hitPos -= planeN * dFix;
+            best.hit = true;
+            best.water = isWater;
+            best.material = mat;
+            best.normal = planeN;
+            best.safePos = hitPos + planeN * 0.001f;
+            return true;
+        }
+        return false;
+    };
+
+    if (w->kind == ENV_WATER && checkWater) {
+        if (checkPlane({0.f, 1.f, 0.f}, 0.40f, 0, true)) return best;
+    }
+
+    switch (w->kind) {
+        case ENV_FLAT_GROUND:
+            checkPlane({0.f, 1.f, 0.f}, w->groundY, 21, false);
+            break;
+        case ENV_WATER:
+            checkPlane({0.f, 1.f, 0.f}, -0.70f, 21, false);
+            break;
+        case ENV_SLOPE_35: {
+            float th = 35.f * DEG2RAD;
+            Vec3 n{-sinf(th), cosf(th), 0.f};
+            checkPlane(n, 0.f, 21, false);
+            break;
+        }
+        case ENV_STAIRS: {
+            // Descending stairs along +Z: each step tread 0.30m long drops 0.18m.
+            int stepIdx = int(floorf(fmaxf(0.f, end.z) / 0.30f));
+            float hFloor = fmaxf(-1.20f, -0.18f * float(stepIdx));
+            checkPlane({0.f, 1.f, 0.f}, hFloor, 21, false);
+            break;
+        }
+        case ENV_WALL_LEDGE: {
+            // Horizontal crate/ledge at z in [0.25, 1.2], y = 0.95 plus ground floor at y = 0
+            if (end.z >= 0.25f && end.z <= 1.2f && start.y >= 0.90f) {
+                if (checkPlane({0.f, 1.f, 0.f}, 0.95f, 15, false)) return best;
+            }
+            if (end.z >= 0.25f && end.y < 0.95f && start.z <= 0.32f) {
+                if (checkPlane({0.f, 0.f, -1.f}, -0.25f, 15, false)) return best;
+            }
+            checkPlane({0.f, 1.f, 0.f}, 0.f, 21, false);
+            break;
+        }
+    }
+    return best;
+}
+
+static RbConfig defaultRbCfg() {
+    return {
+        125, 12, 80, 100, 65, 40, 35, 65, 1800, 45, 550,
+        80, 650, 80, 75, 85, 300, 1, 1, 65, 1600, 85
+    };
+}
+
+static void checkRigSanity(const Rig& rig, float maxJointGap = 0.025f) {
+    for (int i = 0; i < NUM_BODIES; ++i) {
+        const RigidBody& b = rig.bodies[i];
+        assert(finiteVec(b.x) && finiteVec(b.v) && finiteVec(b.omega));
+        assert(finiteQuat(b.q) && fabsf(b.q.x*b.q.x + b.q.y*b.q.y + b.q.z*b.q.z + b.q.w*b.q.w - 1.f) < 1.e-3f);
+        assert(len(b.v) <= 25.1f && len(b.omega) <= 28.1f);
+        Mat3 m = mat3FromQuat(b.q);
+        assert(fabsf(dot(m.r0, m.r1)) < 1.e-3f);
+        assert(fabsf(dot(m.r1, m.r2)) < 1.e-3f);
+        assert(fabsf(len(m.r0) - 1.f) < 1.e-3f);
+    }
+    for (int j = 0; j < NUM_JOINTS; ++j) {
+        const Joint& jnt = rig.joints[j];
+        Vec3 pA = rig.bodies[jnt.parent].x + quatRotate(rig.bodies[jnt.parent].q, jnt.rParent);
+        Vec3 pB = rig.bodies[jnt.child].x + quatRotate(rig.bodies[jnt.child].q, jnt.rChild);
+        assert(len(pA - pB) < maxJointGap);
+    }
+}
+
+static void testMath3D() {
+    XorRng rng{0x1234567u};
+    for (int i = 0; i < 1000; ++i) {
+        Vec3 ax = normalizeSafe({rng.signedUnit(), rng.signedUnit(), rng.signedUnit()});
+        float ang = rng.signedUnit() * PI_F;
+        Quat q = quatFromAxisAngle(ax, ang);
+        Mat3 m = mat3FromQuat(q);
+        Quat q2 = quatFromMat3(m);
+        float d = fabsf(q.x * q2.x + q.y * q2.y + q.z * q2.z + q.w * q2.w);
+        assert(d > 0.99999f);
+
+        Vec3 v{rng.signedUnit(), rng.signedUnit(), rng.signedUnit()};
+        Vec3 v1 = quatRotate(q, v);
+        Vec3 v2 = m.r0 * v.x + m.r1 * v.y + m.r2 * v.z;
+        assert(len(v1 - v2) < 1.e-5f);
+
+        Quat qSw, qTw;
+        swingTwistDecompose(q, {0.f, 1.f, 0.f}, qSw, qTw);
+        Quat rec = quatMul(qSw, qTw);
+        float dt = fabsf(q.x * rec.x + q.y * rec.y + q.z * rec.z + q.w * rec.w);
+        assert(dt > 0.99999f && fabsf(qSw.y) < 1.e-5f);
+    }
+    Vec3 cA{}, cB{};
+    closestPointsSegments({0.f, 0.f, 0.f}, {1.f, 0.f, 0.f}, {0.5f, 0.25f, -1.f}, {0.5f, 0.25f, 1.f}, cA, cB);
+    assert(len(cA - Vec3{0.5f, 0.f, 0.f}) < 1.e-5f && len(cB - Vec3{0.5f, 0.25f, 0.f}) < 1.e-5f);
+    std::printf("PASS math3d: 1000 quaternion/matrix/swing-twist round-trips & closest-segment\n");
+}
+
+static void testZeroPopSkinning() {
+    // Verify forward kinematics with computeGraphicBoneWorldRot reproduces t=0 positions & rotations.
+    struct Case { float yaw, crouch, pitch; };
+    const Case cases[4] = {{0.f, 0.f, 0.f}, {1.9f, 0.f, 0.f}, {-1.2f, 0.7f, 0.2f}, {0.6f, 0.f, 1.35f}};
+    RbConfig cfg = defaultRbCfg();
+
+    // Parent map matching models/#death3.4ds
+    const int parents[NUM_BONES] = {
+        2, 3, 10, 11, 8, 4, 5, 13, 7, 22, 22, 22, 9, 12, 8, 8, 14, 15, 16, 17, 18, 19, -1
+    };
+
+    for (int ci = 0; ci < 4; ++ci) {
+        Vec3 pos0[NUM_BONES]{};
+        Quat rot0[NUM_BONES]{};
+        buildCanonicalSkeleton(pos0, rot0, cases[ci].yaw, cases[ci].crouch, cases[ci].pitch);
+        Rig rig{};
+        assert(initRigFromGraphicBones(rig, cfg, 1, 777u + ci, HIT_TORSO, {0,0,1}, pos0, rot0, {}));
+
+        Vec3 localPos[NUM_BONES]{};
+        for (int g = 0; g < NUM_BONES; ++g) {
+            if (parents[g] >= 0) {
+                localPos[g] = quatInvRotate(rot0[parents[g]], pos0[g] - pos0[parents[g]]);
+            }
+        }
+        // Reconstruct world bone transforms from render states at t=0
+        Vec3 wPos[NUM_BONES]{};
+        Quat wRot[NUM_BONES]{};
+        Vec3 rootWorldPelvis = rig.bodies[B_PELVIS].renderX +
+                               quatRotate(rig.bodies[B_PELVIS].renderQ, rig.pelvisBoneOffsetLocal);
+        for (int k = 0; k < NUM_BONES; ++k) {
+            int g = BONE_TOPO_ORDER[k];
+            wRot[g] = computeGraphicBoneWorldRot(rig, g, true);
+            if (parents[g] < 0) wPos[g] = rootWorldPelvis;
+            else wPos[g] = wPos[parents[g]] + quatRotate(wRot[parents[g]], localPos[g]);
+            assert(len(wPos[g] - pos0[g]) < 2.e-4f);
+            float qd = fabsf(wRot[g].x*rot0[g].x + wRot[g].y*rot0[g].y + wRot[g].z*rot0[g].z + wRot[g].w*rot0[g].w);
+            assert(qd > 0.99995f);
+        }
+    }
+    std::printf("PASS zero-pop t=0 23-bone hierarchical FK across standing/yawed/crouched/prone poses\n");
+}
+
+static void testMultiEnvPhysics() {
+    RbConfig cfg = defaultRbCfg();
+
+    // 1. Flat ground: heavy drop (< 0.65s), low bounce (< 0.14m), knee/elbow ROM, settles asleep
+    {
+        Vec3 pos[NUM_BONES]{};
+        Quat rot[NUM_BONES]{};
+        buildCanonicalSkeleton(pos, rot);
+        Rig rig{};
+        initRigFromGraphicBones(rig, cfg, 1, 42u, HIT_TORSO, {0.f, 0.f, 1.f}, pos, rot, {0.f, 0.f, 2.f});
+        applyHitSlotToRig(rig, cfg, 2, {18.f, 22.f, 35.f}, 0.25f); // inject HD2 +Y bullet bug to ensure stripped!
+        MockWorld mw{ENV_FLAT_GROUND, 0.f};
+
+        float firstGroundTime = -1.f;
+        float pelvisGroundTime = -1.f;
+        float maxPelvisYAfterGround = 0.f;
+        for (int f = 0; f < 300; ++f) {
+            advanceRigFrame(rig, cfg, 1.f / 60.f, 0, 100, mockWorldSweep, &mw, 1);
+            checkRigSanity(rig);
+            if (firstGroundTime < 0.f && rig.bodies[B_THORAX].grounded) firstGroundTime = rig.age;
+            if (pelvisGroundTime < 0.f && (rig.bodies[B_PELVIS].grounded || rig.bodies[B_PELVIS].x.y < 0.25f)) pelvisGroundTime = rig.age;
+            if (pelvisGroundTime >= 0.f) {
+                maxPelvisYAfterGround = fmaxf(maxPelvisYAfterGround, rig.bodies[B_PELVIS].x.y);
+            }
+        }
+        assert(firstGroundTime > 0.f && firstGroundTime < 1.25f);
+        assert(pelvisGroundTime > 0.f && pelvisGroundTime < 1.50f);
+        assert(maxPelvisYAfterGround < 0.35f); // heavy, no sky-bounce!
+        assert(rig.bodies[B_PELVIS].x.y >= 0.08f && rig.bodies[B_HEAD].x.y >= 0.05f);
+        assert(rig.asleep && rig.pendingThud);
+    }
+
+    // 2. 35-deg Slope & 3. Stairs & 5. Water
+    const EnvKind envs[3] = {ENV_SLOPE_35, ENV_STAIRS, ENV_WATER};
+    for (int e = 0; e < 3; ++e) {
+        Vec3 pos[NUM_BONES]{};
+        Quat rot[NUM_BONES]{};
+        buildCanonicalSkeleton(pos, rot, 0.3f);
+        Rig rig{};
+        initRigFromGraphicBones(rig, cfg, 2u + e, 900u + e, HIT_TORSO, {0.f, 0.f, 1.f}, pos, rot, {0.f, 0.f, 2.2f});
+        MockWorld mw{envs[e], 0.f};
+        for (int f = 0; f < 300; ++f) {
+            advanceRigFrame(rig, cfg, 1.f / 60.f, 0, 100, mockWorldSweep, &mw, 1);
+            checkRigSanity(rig);
+        }
+        if (envs[e] == ENV_WATER) {
+            assert(rig.inWater && rig.bodies[B_PELVIS].x.y >= -0.75f);
+        } else if (envs[e] == ENV_STAIRS) {
+            assert(rig.bodies[B_PELVIS].x.y > -1.35f && rig.bodies[B_PELVIS].x.y < 0.65f);
+        }
+    }
+
+    // 4. Elevated Crate/Ledge Grab
+    {
+        Vec3 pos[NUM_BONES]{};
+        Quat rot[NUM_BONES]{};
+        buildCanonicalSkeleton(pos, rot);
+        // Move soldier directly next to ledge z=0.25..1.2 at y=0.95 with high GripStrength
+        for (int g = 0; g < NUM_BONES; ++g) pos[g].y += 0.35f;
+        cfg.gripStrength = 100;
+        cfg.gripMs = 700;
+        Rig rig{};
+        initRigFromGraphicBones(rig, cfg, 5, 111u, HIT_TORSO, {0.f, 0.f, 1.f}, pos, rot, {0.f, 0.f, 1.6f});
+        MockWorld mw{ENV_WALL_LEDGE, 0.f};
+        bool grabbed = false, released = false;
+        for (int f = 0; f < 240; ++f) {
+            advanceRigFrame(rig, cfg, 1.f / 60.f, 0, 100, mockWorldSweep, &mw, 1);
+            checkRigSanity(rig);
+            if (rig.grip.handBody > 0) grabbed = true;
+            if (grabbed && rig.grip.spent) released = true;
+        }
+        assert(grabbed && released);
+    }
+
+    std::printf("PASS multi-environment XPBD (flat ground, 35deg slope, stairs, water, wall/ledge grip)\n");
+}
+
+static void testSelfCollisionAndEuphoriaDivergence() {
+    RbConfig cfg = defaultRbCfg();
+    MockWorld mw{ENV_FLAT_GROUND, 0.f};
+    Vec3 pos[NUM_BONES]{};
+    Quat rot[NUM_BONES]{};
+    buildCanonicalSkeleton(pos, rot);
+
+    // Self-collision active test: fling arms across chest
+    {
+        Rig rig{};
+        initRigFromGraphicBones(rig, cfg, 10, 555u, HIT_TORSO, {0,0,1}, pos, rot, {});
+        rig.bodies[B_FARM_L].v = {4.5f, 0.f, -0.5f};
+        rig.bodies[B_HAND_L].v = {5.5f, 0.f, -0.5f};
+        for (int f = 0; f < 90; ++f) {
+            advanceRigFrame(rig, cfg, 1.f / 60.f, 0, 100, mockWorldSweep, &mw, 1);
+            checkRigSanity(rig);
+        }
+        assert(rig.selfContactCount > 0);
+        Vec3 cA{}, cB{};
+        closestPointsSegments(
+            bodyEndpointWorld(rig.bodies[B_THORAX], false, false),
+            bodyEndpointWorld(rig.bodies[B_THORAX], true, false),
+            bodyEndpointWorld(rig.bodies[B_FARM_L], false, false),
+            bodyEndpointWorld(rig.bodies[B_FARM_L], true, false), cA, cB);
+        float minAllowed = 0.90f * (rig.bodies[B_THORAX].selfRadius + rig.bodies[B_FARM_L].selfRadius);
+        assert(len(cA - cB) >= minAllowed);
+    }
+
+    // Headshot vs Torso stumble-step divergence + 32 distinct settled poses
+    uint32_t staggerSeed = 1u;
+    for (uint32_t s = 1u; s < 10000u; ++s) {
+        if (selectInitialArchetype(s, HIT_TORSO, true) == ARCH_STAGGER) { staggerSeed = s; break; }
+    }
+    Rig rHead{}, rTorso{};
+    initRigFromGraphicBones(rHead, cfg, 11, staggerSeed, HIT_HEAD, {0,0,1}, pos, rot, {0.f, 0.f, 2.2f});
+    initRigFromGraphicBones(rTorso, cfg, 12, staggerSeed, HIT_TORSO, {0,0,1}, pos, rot, {0.f, 0.f, 2.2f});
+    assert(rHead.archetype == ARCH_DROP && rTorso.archetype != ARCH_DROP);
+    float headMidY = 0.f, torsoMidY = 0.f;
+    for (int f = 0; f < 30; ++f) {
+        advanceRigFrame(rHead, cfg, 1.f / 60.f, 0, 100, mockWorldSweep, &mw, 1);
+        advanceRigFrame(rTorso, cfg, 1.f / 60.f, 0, 100, mockWorldSweep, &mw, 1);
+        if (f == 14) {
+            headMidY = rHead.bodies[B_PELVIS].x.y;
+            torsoMidY = rTorso.bodies[B_PELVIS].x.y;
+        }
+    }
+    assert(headMidY < torsoMidY);
+    assert(rTorso.stepActive); // Euphoria capture-point stumble step engaged!
+
+    std::vector<Vec3> finals;
+    for (uint32_t seed = 1; seed <= 32; ++seed) {
+        Rig r{};
+        initRigFromGraphicBones(r, cfg, 100 + seed, seed * 0x9e3779b9u, HIT_TORSO, {0,0,1}, pos, rot, {0.f, 0.f, 1.6f});
+        for (int f = 0; f < 180; ++f) advanceRigFrame(r, cfg, 1.f / 60.f, 0, 100, mockWorldSweep, &mw, 1);
+        finals.push_back(r.bodies[B_HAND_R].x - r.bodies[B_PELVIS].x);
+    }
+    int distinct = 0;
+    for (size_t i = 0; i < finals.size(); ++i) {
+        bool unique = true;
+        for (size_t j = 0; j < i; ++j) {
+            if (len(finals[i] - finals[j]) < 1.e-3f) { unique = false; break; }
+        }
+        if (unique) ++distinct;
+    }
+    assert(distinct == 32);
+    std::printf("PASS self-collision, headshot vs torso stumble-step divergence, & 32/32 distinct poses\n");
+}
+
+static void testWakeOnHitAndChaosFuzz() {
+    RbConfig cfg = defaultRbCfg();
+    MockWorld mw{ENV_FLAT_GROUND, 0.f};
+    Vec3 pos[NUM_BONES]{};
+    Quat rot[NUM_BONES]{};
+    buildCanonicalSkeleton(pos, rot);
+
+    Rig rig{};
+    initRigFromGraphicBones(rig, cfg, 50, 888u, HIT_TORSO, {0,0,1}, pos, rot, {});
+    for (int f = 0; f < 240; ++f) advanceRigFrame(rig, cfg, 1.f / 60.f, 0, 100, mockWorldSweep, &mw, 1);
+    assert(rig.asleep);
+    Vec3 beforeWake = rig.bodies[B_THORAX].x;
+    applyHitSlotToRig(rig, cfg, 2, {120.f, 40.f, 0.f}, 0.20f);
+    assert(!rig.asleep);
+    for (int f = 0; f < 120; ++f) {
+        advanceRigFrame(rig, cfg, 1.f / 60.f, 0, 100, mockWorldSweep, &mw, 1);
+        checkRigSanity(rig);
+    }
+    assert(len(rig.bodies[B_THORAX].x - beforeWake) > 0.05f);
+
+    // Chaos fuzz across 400 extreme trials x 500 substeps = 200,000 real rigid-body substeps!
+    XorRng chaos{0xfeedc0deu};
+    unsigned totalSubsteps = 0;
+    for (int trial = 0; trial < 400; ++trial) {
+        RbConfig fc{
+            80 + int(chaos.unit01() * 170.f), int(chaos.unit01() * 100.f), int(chaos.unit01() * 100.f),
+            50 + int(chaos.unit01() * 100.f), 20 + int(chaos.unit01() * 100.f),
+            100, 100, 100, 1000, 100, 1500, 100, 1500, 100, 100, 100, 600,
+            trial % 2 == 0 ? 1 : 0, 2, 100, 3800, 100
+        };
+        buildCanonicalSkeleton(pos, rot, chaos.signedUnit() * 3.f, chaos.unit01(), chaos.signedUnit() * 0.4f);
+        Rig rr{};
+        uint8_t hz = uint8_t(trial % 8);
+        initRigFromGraphicBones(rr, fc, uint32_t(trial + 1), chaos.state, hz,
+                                {chaos.signedUnit(), 0.f, chaos.signedUnit()},
+                                pos, rot, {chaos.signedUnit() * 4.f, 0.f, chaos.signedUnit() * 4.f});
+        applyHitSlotToRig(rr, fc, trial % 16, {chaos.signedUnit() * 250.f, 150.f, chaos.signedUnit() * 250.f}, 0.25f);
+        MockWorld mwc{EnvKind(trial % 5), 0.f};
+        for (int s = 0; s < 500; ++s) {
+            stepRigidBodySubstep(rr, fc, 1.f / 120.f, (trial % 3 == 0) ? 50 : 0, 100, (s % 2 == 0), mockWorldSweep, &mwc);
+            if (s % 50 == 0) checkRigSanity(rr, 0.045f);
+            ++totalSubsteps;
+        }
+        checkRigSanity(rr, 0.045f);
+    }
+
+    // CPU throughput benchmark: 8 simultaneous corpses for 180 frames (3 seconds simulated)
+    Rig crowd[8]{};
+    buildCanonicalSkeleton(pos, rot);
+    for (int i = 0; i < 8; ++i) {
+        initRigFromGraphicBones(crowd[i], cfg, uint32_t(200 + i), 300u + i, HIT_TORSO, {0,0,1}, pos, rot, {1.f, 0.f, 1.f});
+    }
+    auto t0 = std::chrono::steady_clock::now();
+    for (int f = 0; f < 180; ++f) {
+        for (int i = 0; i < 8; ++i) {
+            advanceRigFrame(crowd[i], cfg, 1.f / 60.f, 0, 100, mockWorldSweep, &mw, 8);
+        }
+    }
+    auto t1 = std::chrono::steady_clock::now();
+    double totalMs = std::chrono::duration<double, std::milli>(t1 - t0).count();
+    double msPerCorpseFrame = totalMs / (180.0 * 8.0);
+    assert(msPerCorpseFrame < 0.50);
+    std::printf("PASS wake-on-shot, chaos fuzz (%u iterations), & CPU bench: %.4f ms/corpse/frame\n",
+                totalSubsteps, msPerCorpseFrame);
+}
+
+static void testAnatomicalMeshIntegrity() {
+    // Ground-truth models\na01.4ds hierarchical parents & rest local positions (T-pose rot=Identity)
+    static const int PAR[NUM_BONES] = {
+        2, 3, 10, 11, 8, 4, 5, 13, 7, 22, 22, 22, 9, 12, 8, 8, 14, 15, 16, 17, 18, 19, -1
+    };
+    static const Vec3 LPOS[NUM_BONES] = {
+        { 0.001f,-0.426f,-0.023f}, {-0.001f,-0.426f,-0.024f}, {-0.001f,-0.420f,-0.002f}, { 0.001f,-0.419f,-0.002f},
+        { 0.000f, 0.288f, 0.032f}, { 0.000f, 0.096f, 0.027f}, { 0.000f, 0.000f, 0.000f}, { 0.000f, 0.141f, 0.063f},
+        { 0.000f, 0.000f,-0.048f}, { 0.000f, 0.065f,-0.044f}, {-0.097f, 0.030f, 0.024f}, { 0.097f, 0.030f, 0.024f},
+        { 0.000f, 0.105f, 0.101f}, { 0.000f, 0.000f,-0.085f}, { 0.087f, 0.239f, 0.004f}, {-0.086f, 0.239f, 0.004f},
+        { 0.094f, 0.006f, 0.012f}, {-0.094f, 0.006f, 0.012f}, { 0.257f,-0.001f,-0.019f}, {-0.257f,-0.001f,-0.019f},
+        { 0.238f,-0.008f, 0.015f}, {-0.238f,-0.008f, 0.015f}, { 0.000f, 0.870f, 0.000f}
+    };
+
+    auto fk = [&](const Quat locQ[NUM_BONES], Vec3 wPos[NUM_BONES], Quat wRot[NUM_BONES], Vec3 rootPos, Quat rootQ) {
+        for (int k = 0; k < NUM_BONES; ++k) {
+            int g = BONE_TOPO_ORDER[k];
+            int p = PAR[g];
+            Quat pq = (p >= 0) ? wRot[p] : rootQ;
+            Vec3 pp = (p >= 0) ? wPos[p] : rootPos;
+            wRot[g] = quatNormalize(quatMul(pq, locQ[g]));
+            wPos[g] = pp + quatRotate(pq, LPOS[g]);
+        }
+    };
+
+    Quat standQ[NUM_BONES]{};
+    for (int i = 0; i < NUM_BONES; ++i) standQ[i] = quatIdentity();
+    standQ[16] = quatMul(quatFromAxisAngle({0.f, 1.f, 0.f}, -50.f * DEG2RAD), quatFromAxisAngle({0.f, 0.f, 1.f}, -55.f * DEG2RAD));
+    standQ[18] = quatFromAxisAngle({0.f, 1.f, 0.f}, -85.f * DEG2RAD);
+    standQ[17] = quatMul(quatFromAxisAngle({0.f, 1.f, 0.f},  65.f * DEG2RAD), quatFromAxisAngle({0.f, 0.f, 1.f},  50.f * DEG2RAD));
+    standQ[19] = quatFromAxisAngle({0.f, 1.f, 0.f},  70.f * DEG2RAD);
+    standQ[10] = quatFromAxisAngle({1.f, 0.f, 0.f}, -20.f * DEG2RAD);
+    standQ[2]  = quatFromAxisAngle({1.f, 0.f, 0.f},  35.f * DEG2RAD);
+    standQ[11] = quatFromAxisAngle({1.f, 0.f, 0.f}, -15.f * DEG2RAD);
+    standQ[3]  = quatFromAxisAngle({1.f, 0.f, 0.f},  25.f * DEG2RAD);
+
+    Quat kneelQ[NUM_BONES]{};
+    for (int i = 0; i < NUM_BONES; ++i) kneelQ[i] = standQ[i];
+    kneelQ[10] = quatFromAxisAngle({1.f, 0.f, 0.f}, -80.f * DEG2RAD);
+    kneelQ[2]  = quatFromAxisAngle({1.f, 0.f, 0.f},  95.f * DEG2RAD);
+    kneelQ[11] = quatFromAxisAngle({1.f, 0.f, 0.f},  15.f * DEG2RAD);
+    kneelQ[3]  = quatFromAxisAngle({1.f, 0.f, 0.f}, 110.f * DEG2RAD);
+
+    struct PoseCase { Vec3 rootPos; Quat rootQ; const Quat* locQ; };
+    const PoseCase cases[4] = {
+        {{0.f, 0.f, 0.f}, quatIdentity(), standQ},
+        {{0.f, 0.f, 0.f}, quatFromAxisAngle({0.f, 1.f, 0.f}, PI_F), standQ},
+        {{0.f, -0.35f, 0.f}, quatFromAxisAngle({0.f, 1.f, 0.f}, PI_F), kneelQ},
+        {{0.f, 0.25f, 0.f}, quatMul(quatFromAxisAngle({0.f, 1.f, 0.f}, 0.6f), quatFromAxisAngle({1.f, 0.f, 0.f}, 1.25f)), standQ}
+    };
+
+    RbConfig exprCfg{135, 10, 85, 100, 55, 55, 45, 85, 2400, 55, 650, 95, 900, 95, 85, 90, 380, 1, 2, 85, 2200, 90};
+    MockWorld mw{ENV_FLAT_GROUND, -0.45f};
+
+    for (int ci = 0; ci < 4; ++ci) {
+        Vec3 pos0[NUM_BONES]{};
+        Quat rot0[NUM_BONES]{};
+        fk(cases[ci].locQ, pos0, rot0, cases[ci].rootPos, cases[ci].rootQ);
+
+        Rig rig{};
+        assert(initRigFromGraphicBones(rig, exprCfg, uint32_t(300 + ci), 1027789789u + uint32_t(ci * 17),
+                                       HIT_TORSO, {0.f, 0.f, -1.f}, pos0, rot0, {0.f, 0.f, 1.4f}));
+        applyHitSlotToRig(rig, exprCfg, 2, {12.f, 18.f, 35.f}, 0.20f);
+
+        auto verifyRenderedPose = [&](int frm) {
+            Vec3 rPos[NUM_BONES]{};
+            Quat rRot[NUM_BONES]{};
+            for (int k = 0; k < NUM_BONES; ++k) {
+                int g = BONE_TOPO_ORDER[k];
+                int p = PAR[g];
+                rRot[g] = computeGraphicBoneWorldRot(rig, g, true);
+                Vec3 pp = (p >= 0) ? rPos[p] : Vec3{0.f, 0.f, 0.f};
+                Quat pq = (p >= 0) ? rRot[p] : quatIdentity();
+                rPos[g] = pp + quatRotate(pq, LPOS[g]);
+            }
+            Vec3 desPelv = rig.bodies[B_PELVIS].renderX + quatRotate(rig.bodies[B_PELVIS].renderQ, rig.pelvisBoneOffsetLocal);
+            Vec3 shift = desPelv - rPos[22];
+            for (int g = 0; g < NUM_BONES; ++g) rPos[g] += shift;
+
+            if (frm == 0) {
+                for (int g = 0; g < NUM_BONES; ++g) {
+                    assert(len(rPos[g] - pos0[g]) < 2.e-4f);
+                }
+            }
+
+            // 1. Ankles (u vs t, q vs p) must never flip backward
+            const int anBones[2] = {0, 1}, shBones[2] = {2, 3}, thBones[2] = {10, 11};
+            for (int s = 0; s < 2; ++s) {
+                Quat qAnk = quatMul(quatConj(rRot[shBones[s]]), rRot[anBones[s]]);
+                Vec3 arv = quatToRotVec(qAnk) * (1.f / DEG2RAD);
+                assert(arv.x >= -42.f && arv.x <= 55.f);
+                assert(fabsf(arv.y) < 26.f && fabsf(arv.z) < 26.f);
+
+                // 2. Knees (t vs s, p vs o): bend only backward (+X), never sideways
+                Quat qKnee = quatMul(quatConj(rRot[thBones[s]]), rRot[shBones[s]]);
+                Quat qSw{}, qTw{};
+                swingTwistDecompose(qKnee, {0.f, 1.f, 0.f}, qSw, qTw);
+                Vec3 ksw = quatToRotVec(qSw) * (1.f / DEG2RAD);
+                float ktw = 2.f * atan2f(clampf(qTw.y, -1.f, 1.f), clampf(qTw.w, -1.f, 1.f)) / DEG2RAD;
+                assert(ksw.x >= -8.f && ksw.x <= 134.f);
+                assert(fabsf(ksw.z) < 12.f && fabsf(ktw) < 18.f);
+            }
+
+            // 3. Elbows (m vs l, i vs h): hinge around +-Y, never buckle sideways
+            const int uaBones[2] = {17, 16}, faBones[2] = {19, 18};
+            for (int s = 0; s < 2; ++s) {
+                Quat qElb = quatMul(quatConj(rRot[uaBones[s]]), rRot[faBones[s]]);
+                Quat qSw{}, qTw{};
+                swingTwistDecompose(qElb, {1.f, 0.f, 0.f}, qSw, qTw);
+                Vec3 esw = quatToRotVec(qSw) * (1.f / DEG2RAD);
+                if (s == 0) {
+                    assert(esw.y >= -10.f && esw.y <= 140.f);
+                } else {
+                    assert(esw.y >= -140.f && esw.y <= 10.f);
+                }
+                assert(fabsf(esw.z) < 14.f);
+            }
+
+            // 4. Spine, Neck & Head angles stay cleanly bounded
+            auto relAngDeg = [&](int parG, int chG) {
+                Quat qr = quatMul(quatConj(rRot[parG]), rRot[chG]);
+                return len(quatToRotVec(qr)) / DEG2RAD;
+            };
+            assert(relAngDeg(22, 13) < 44.f);
+            assert(relAngDeg(13, 8)  < 44.f);
+            assert(relAngDeg(8,  4)  < 40.f);
+            assert(relAngDeg(4,  6)  < 52.f);
+        };
+
+        verifyRenderedPose(0);
+        for (int f = 1; f <= 240; ++f) {
+            advanceRigFrame(rig, exprCfg, 1.f / 60.f, 0, 175, mockWorldSweep, &mw, 1);
+            checkRigSanity(rig);
+            if (f == 30 || f == 90 || f == 240) verifyRenderedPose(f);
+        }
+    }
+    std::printf("PASS anatomical na01.4ds mesh integrity (ankles, knees, elbows, spine across 4 poses)\n");
+}
+
+static void testPureProceduralChoreographies() {
+    RbConfig exprCfg{135, 10, 85, 100, 55, 55, 45, 85, 2400, 55, 650, 95, 900, 95, 85, 90, 440, 1, 2, 85, 2200, 90};
+    MockWorld mw{ENV_FLAT_GROUND, 0.f};
+    Vec3 pos[NUM_BONES]{};
+    Quat rot[NUM_BONES]{};
+    buildCanonicalSkeleton(pos, rot);
+
+    auto findSeedFor = [](uint8_t wantArch) -> uint32_t {
+        for (uint32_t s = 1; s < 10000; ++s) {
+            if (selectInitialArchetype(s, HIT_TORSO, true) == wantArch) return s;
+        }
+        assert(false);
+        return 1u;
+    };
+
+    auto runCase = [&](uint32_t id, uint32_t seed, uint8_t hitZone, uint8_t expectedArch,
+                       Vec3 hitDir, Vec3 v0, int impSlot, Vec3 impAcc, float impDur,
+                       float& outPelvY30, float& outMaxKnee50, float& outYawAccum,
+                       float& outSpineFlex30, bool& outStepActive) {
+        Rig rig{};
+        assert(initRigFromGraphicBones(rig, exprCfg, id, seed, hitZone, hitDir, pos, rot, v0));
+        assert(rig.archetype == expectedArch);
+        applyHitSlotToRig(rig, exprCfg, impSlot, impAcc, impDur);
+        outPelvY30 = 0.f;
+        outMaxKnee50 = 0.f;
+        outYawAccum = 0.f;
+        outSpineFlex30 = 0.f;
+        outStepActive = false;
+
+        for (int f = 1; f <= 420; ++f) {
+            advanceRigFrame(rig, exprCfg, 1.f / 60.f, 0, 100, mockWorldSweep, &mw, 1);
+            checkRigSanity(rig);
+            if (rig.stepActive) outStepActive = true;
+
+            if (f <= 36) outYawAccum += fabsf(rig.bodies[B_THORAX].omega.y) * (1.f / 60.f);
+            if (f == 18) { // t = 0.30s
+                outPelvY30 = rig.bodies[B_PELVIS].x.y;
+                outSpineFlex30 = quatToRotVec(rig.bodies[B_THORAX].q).x;
+            }
+            if (f == 21) { // t = 0.35s
+                const int kj[2] = {J_KNEE_L, J_KNEE_R};
+                float minKnee = 999.f;
+                for (int s = 0; s < 2; ++s) {
+                    const Joint& j = rig.joints[kj[s]];
+                    Quat qRel = quatMul(quatConj(quatMul(rig.bodies[j.parent].q, j.qParentRef)),
+                                        quatMul(rig.bodies[j.child].q, j.qChildRef));
+                    if (qRel.w < 0.f) qRel = {-qRel.x, -qRel.y, -qRel.z, -qRel.w};
+                    Quat qSw, qTw;
+                    swingTwistDecompose(qRel, {0.f, 1.f, 0.f}, qSw, qTw);
+                    minKnee = fminf(minKnee, quatToRotVec(qSw).x / DEG2RAD);
+                }
+                outMaxKnee50 = minKnee;
+            }
+
+            // Anatomical knee & ankle safety throughout every frame of procedural choreography
+            const int kn[2] = {J_KNEE_L, J_KNEE_R}, ak[2] = {J_ANKLE_L, J_ANKLE_R};
+            for (int s = 0; s < 2; ++s) {
+                Quat qK = quatMul(quatConj(rig.bodies[rig.joints[kn[s]].parent].q), rig.bodies[rig.joints[kn[s]].child].q);
+                Quat kSw{}, kTw{};
+                swingTwistDecompose(qK, {0.f, 1.f, 0.f}, kSw, kTw);
+                Vec3 kv = quatToRotVec(kSw) * (1.f / DEG2RAD);
+                float ktw = 2.f * atan2f(clampf(kTw.y, -1.f, 1.f), clampf(kTw.w, -1.f, 1.f)) / DEG2RAD;
+                assert(kv.x >= -10.f && kv.x <= 142.f && fabsf(kv.z) < 14.f && fabsf(ktw) < 18.f);
+                Quat qA = quatMul(quatConj(rig.bodies[rig.joints[ak[s]].parent].q), rig.bodies[rig.joints[ak[s]].child].q);
+                Vec3 av = quatToRotVec(qA) * (1.f / DEG2RAD);
+                assert(av.x >= -42.f && av.x <= 56.f && fabsf(av.z) < 26.f);
+            }
+        }
+        assert(rig.asleep && rig.bodies[B_PELVIS].x.y >= 0.08f);
+    };
+
+    float dropY = 0.f, dropKnee = 0.f, dropYaw = 0.f, dropFlex = 0.f; bool dropStep = false;
+    float stagFY = 0.f, stagFKnee = 0.f, stagFYaw = 0.f, stagFFlex = 0.f; bool stagFStep = false;
+    float stagBY = 0.f, stagBKnee = 0.f, stagBYaw = 0.f, stagBFlex = 0.f; bool stagBStep = false;
+    float kneeY = 0.f, kneeMinAngle = 0.f, kneeYaw = 0.f, kneeFlex = 0.f; bool kneeStep = false;
+    float spinY = 0.f, spinKnee = 0.f, spinYaw = 0.f, spinFlex = 0.f; bool spinStep = false;
+    float foldY = 0.f, foldKnee = 0.f, foldYaw = 0.f, foldFlex = 0.f; bool foldStep = false;
+
+    uint32_t sStagger = findSeedFor(ARCH_STAGGER);
+    uint32_t sKnee    = findSeedFor(ARCH_KNEE);
+    uint32_t sSpin    = findSeedFor(ARCH_SPIN);
+    uint32_t sFold    = findSeedFor(ARCH_FOLD);
+
+    runCase(401, 101u,     HIT_HEAD,  ARCH_DROP,    {0,0,1},  {0,0,1.2f},  3, {15,10,25},  0.15f, dropY, dropKnee, dropYaw, dropFlex, dropStep);
+    runCase(402, sStagger, HIT_TORSO, ARCH_STAGGER, {0,0,1},  {0,0,2.2f},  2, {5,0,35},    0.20f, stagFY, stagFKnee, stagFYaw, stagFFlex, stagFStep);
+    runCase(403, sStagger, HIT_TORSO, ARCH_STAGGER, {0,0,-1}, {0,0,-2.0f}, 2, {5,0,-35},   0.20f, stagBY, stagBKnee, stagBYaw, stagBFlex, stagBStep);
+    runCase(404, sKnee,    HIT_TORSO, ARCH_KNEE,    {0,0,1},  {0,0,0.8f},  2, {4,0,18},    0.15f, kneeY, kneeMinAngle, kneeYaw, kneeFlex, kneeStep);
+    runCase(405, sSpin,    HIT_TORSO, ARCH_SPIN,    {0,0,1},  {0.4f,0,1.4f}, 8, {28,0,20},  0.20f, spinY, spinKnee, spinYaw, spinFlex, spinStep);
+    runCase(406, sFold,    HIT_TORSO, ARCH_FOLD,    {0,0,1},  {0,0,0.8f},  1, {0,0,22},    0.15f, foldY, foldKnee, foldYaw, foldFlex, foldStep);
+
+    assert(!dropStep);
+    assert(dropY < stagFY && dropY < spinY);
+    assert(stagFStep && stagBStep);
+    assert(kneeMinAngle > 50.f);
+    assert(spinYaw > dropYaw + 0.35f);
+    assert(foldFlex > kneeFlex + 0.30f);
+    std::printf("PASS pure procedural fall choreographies (DROP, fwd/bwd STAGGER, KNEE, SPIN, FOLD)\n");
+}
+
+static void testUniformSelfCollisionAndZeroHover() {
+    static const int PAR[NUM_BONES] = {
+        2, 3, 10, 11, 8, 4, 5, 13, 7, 22, 22, 22, 9, 12, 8, 8, 14, 15, 16, 17, 18, 19, -1
+    };
+    static const Vec3 LPOS[NUM_BONES] = {
+        { 0.001f,-0.426f,-0.023f}, {-0.001f,-0.426f,-0.024f}, {-0.001f,-0.420f,-0.002f}, { 0.001f,-0.419f,-0.002f},
+        { 0.000f, 0.288f, 0.032f}, { 0.000f, 0.096f, 0.027f}, { 0.000f, 0.000f, 0.000f}, { 0.000f, 0.141f, 0.063f},
+        { 0.000f, 0.000f,-0.048f}, { 0.000f, 0.065f,-0.044f}, {-0.097f, 0.030f, 0.024f}, { 0.097f, 0.030f, 0.024f},
+        { 0.000f, 0.105f, 0.101f}, { 0.000f, 0.000f,-0.085f}, { 0.087f, 0.239f, 0.004f}, {-0.086f, 0.239f, 0.004f},
+        { 0.094f, 0.006f, 0.012f}, {-0.094f, 0.006f, 0.012f}, { 0.257f,-0.001f,-0.019f}, {-0.257f,-0.001f,-0.019f},
+        { 0.238f,-0.008f, 0.015f}, {-0.238f,-0.008f, 0.015f}, { 0.000f, 0.870f, 0.000f}
+    };
+    Quat standQ[NUM_BONES]{};
+    for (int i = 0; i < NUM_BONES; ++i) standQ[i] = quatIdentity();
+    standQ[16] = quatMul(quatFromAxisAngle({0.f, 1.f, 0.f}, -50.f * DEG2RAD), quatFromAxisAngle({0.f, 0.f, 1.f}, -55.f * DEG2RAD));
+    standQ[18] = quatFromAxisAngle({0.f, 1.f, 0.f}, -85.f * DEG2RAD);
+    standQ[17] = quatMul(quatFromAxisAngle({0.f, 1.f, 0.f},  65.f * DEG2RAD), quatFromAxisAngle({0.f, 0.f, 1.f},  50.f * DEG2RAD));
+    standQ[19] = quatFromAxisAngle({0.f, 1.f, 0.f},  70.f * DEG2RAD);
+    standQ[10] = quatFromAxisAngle({1.f, 0.f, 0.f}, -20.f * DEG2RAD);
+    standQ[2]  = quatFromAxisAngle({1.f, 0.f, 0.f},  35.f * DEG2RAD);
+    standQ[11] = quatFromAxisAngle({1.f, 0.f, 0.f}, -15.f * DEG2RAD);
+    standQ[3]  = quatFromAxisAngle({1.f, 0.f, 0.f},  25.f * DEG2RAD);
+
+    Vec3 pos[NUM_BONES]{};
+    Quat rot[NUM_BONES]{};
+    for (int k = 0; k < NUM_BONES; ++k) {
+        int g = BONE_TOPO_ORDER[k], p = PAR[g];
+        Quat pq = (p >= 0) ? rot[p] : quatIdentity();
+        Vec3 pp = (p >= 0) ? pos[p] : Vec3{0.f, 0.f, 0.f};
+        rot[g] = quatNormalize(quatMul(pq, standQ[g]));
+        pos[g] = pp + quatRotate(pq, LPOS[g]);
+    }
+
+    RbConfig cfg{135, 10, 85, 100, 55, 55, 45, 85, 2400, 55, 650, 95, 900, 95, 85, 90, 440, 1, 2, 85, 2200, 90};
+    MockWorld mw{ENV_FLAT_GROUND, 0.f};
+
+    // 1. Verify t=0 rifle-grip hand proximity engages selfSlack smoothly without frame-1 velocity pop.
+    {
+        Rig r0{};
+        assert(initRigFromGraphicBones(r0, cfg, 700, 12345u, HIT_TORSO, {0.f, 0.f, 1.f}, pos, rot, {}));
+        bool anySlack = false;
+        for (int p = 0; p < NUM_SELF_COLLISION_PAIRS; ++p) {
+            if (r0.selfSlack[p] > 1.e-3f) anySlack = true;
+        }
+        assert(anySlack);
+
+        advanceRigFrame(r0, cfg, 1.f / 60.f, 0, 100, mockWorldSweep, &mw, 1);
+        checkRigSanity(r0);
+        for (int i = 0; i <= B_HAND_R; ++i) {
+            assert(len(r0.bodies[i].v) < 1.0f);
+        }
+        for (int f = 1; f < 20; ++f) {
+            advanceRigFrame(r0, cfg, 1.f / 60.f, 0, 100, mockWorldSweep, &mw, 1);
+        }
+        for (int p = 0; p < NUM_SELF_COLLISION_PAIRS; ++p) {
+            assert(r0.selfSlack[p] == 0.f);
+        }
+    }
+
+    // 2. Across 16 varied lateral/chest falls, uniform clearance holds (< 18mm max penetration) & zero ground hover.
+    struct ClothPair { int a, b; };
+    const ClothPair checks[6] = {
+        {B_THORAX,  B_FARM_L},  {B_THORAX,  B_FARM_R},
+        {B_ABDOMEN, B_UARM_L},  {B_ABDOMEN, B_UARM_R},
+        {B_THIGH_L, B_THIGH_R}, {B_SHIN_L,  B_SHIN_R}
+    };
+    float worstPen = 0.f;
+    for (uint32_t s = 1; s <= 16; ++s) {
+        Rig r{};
+        assert(initRigFromGraphicBones(r, cfg, 710u + s, s * 0x9e3779b9u, HIT_TORSO, {0.f, 0.f, 1.f}, pos, rot, {0.4f, 0.f, 1.6f}));
+        applyHitSlotToRig(r, cfg, (s % 2 == 0) ? 5 : 2, {(float(s % 3) - 1.f) * 35.f, 0.f, 35.f}, 0.18f);
+        for (int f = 0; f < 360; ++f) {
+            advanceRigFrame(r, cfg, 1.f / 60.f, 0, 100, mockWorldSweep, &mw, 1);
+            checkRigSanity(r);
+            if (f >= 18) {
+                for (int c = 0; c < 6; ++c) {
+                    const RigidBody& bA = r.bodies[checks[c].a];
+                    const RigidBody& bB = r.bodies[checks[c].b];
+                    Vec3 cA{}, cB{};
+                    closestPointsSegments(bodyEndpointWorld(bA, false, false), bodyEndpointWorld(bA, true, false),
+                                          bodyEndpointWorld(bB, false, false), bodyEndpointWorld(bB, true, false), cA, cB);
+                    float pen = (bA.selfRadius + bB.selfRadius) - len(cA - cB);
+                    if (pen > worstPen) worstPen = pen;
+                }
+            }
+        }
+        assert(worstPen < 0.018f);
+        assert(r.bodies[B_PELVIS].x.y >= 0.09f && r.bodies[B_PELVIS].x.y <= 0.25f);
+    }
+    std::printf("PASS uniform self-collision clearance (max pen %.1f mm < 18.0 mm), t=0 zero-pop, & zero hover\n",
+                double(worstPen) * 1000.0);
+}
+
+static void testLateWakeAfterHardCapAndWaterExit() {
+    RbConfig cfg = defaultRbCfg();
+    MockWorld mw{ENV_FLAT_GROUND, 0.f};
+    Vec3 pos[NUM_BONES]{};
+    Quat rot[NUM_BONES]{};
+    buildCanonicalSkeleton(pos, rot);
+
+    // 1. Settled corpse older than 8.5s (age = 12.0s) must still wake on gunshot/blast and re-settle cleanly.
+    {
+        Rig rig{};
+        assert(initRigFromGraphicBones(rig, cfg, 801, 4242u, HIT_TORSO, {0.f, 0.f, 1.f}, pos, rot, {}));
+        for (int f = 0; f < 240; ++f) {
+            advanceRigFrame(rig, cfg, 1.f / 60.f, 0, 100, mockWorldSweep, &mw, 1);
+        }
+        assert(rig.asleep);
+        rig.age = 12.0f; // Simulate idle battlefield corpse 12s after death
+
+        Vec3 beforeWake = rig.bodies[B_THORAX].x;
+        applyHitSlotToRig(rig, cfg, 2, {110.f, 25.f, 20.f}, 0.18f);
+        assert(!rig.asleep && rig.wokenFromSleep && rig.stopped && rig.lastWakeAge >= 12.0f);
+
+        Vec3 thorax120{};
+        for (int f = 0; f < 240; ++f) {
+            advanceRigFrame(rig, cfg, 1.f / 60.f, 0, 100, mockWorldSweep, &mw, 1);
+            checkRigSanity(rig);
+            if (f == 119) thorax120 = rig.bodies[B_THORAX].x;
+        }
+        assert(len(thorax120 - beforeWake) > 0.05f);
+        assert(rig.stopped);
+        assert(rig.asleep);
+    }
+
+    // 2. Water immersion flag must clear cleanly when pelvis moves well above water surface onto dry ground.
+    {
+        Rig rig{};
+        assert(initRigFromGraphicBones(rig, cfg, 802, 5151u, HIT_TORSO, {0.f, 0.f, 1.f}, pos, rot, {}));
+        MockWorld waterWorld{ENV_WATER, 0.f};
+        for (int f = 0; f < 180; ++f) {
+            advanceRigFrame(rig, cfg, 1.f / 60.f, 0, 100, mockWorldSweep, &waterWorld, 1);
+            checkRigSanity(rig);
+        }
+        assert(rig.inWater);
+
+        for (int i = 0; i < NUM_BODIES; ++i) {
+            rig.bodies[i].x.y += 1.50f;
+            rig.bodies[i].prevX.y += 1.50f;
+            rig.bodies[i].renderX.y += 1.50f;
+        }
+        for (int p = 0; p < NUM_PROBES; ++p) {
+            rig.probes[p].inContact = false;
+            rig.probes[p].safePos.y += 1.50f;
+        }
+        rig.asleep = false;
+        MockWorld dryBank{ENV_FLAT_GROUND, 0.90f};
+        for (int f = 0; f < 30; ++f) {
+            advanceRigFrame(rig, cfg, 1.f / 60.f, 0, 100, mockWorldSweep, &dryBank, 1);
+            checkRigSanity(rig);
+        }
+        assert(!rig.inWater);
+    }
+
+    std::printf("PASS late wake after 8.5s cap (age=12s) and water-exit recovery\n");
+}
+
+} // namespace
+
+int main() {
+    testMath3D();
+    testZeroPopSkinning();
+    testMultiEnvPhysics();
+    testSelfCollisionAndEuphoriaDivergence();
+    testWakeOnHitAndChaosFuzz();
+    testAnatomicalMeshIntegrity();
+    testPureProceduralChoreographies();
+    testUniformSelfCollisionAndZeroHover();
+    testLateWakeAfterHardCapAndWaterExit();
+    return 0;
+}

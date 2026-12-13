@@ -1,0 +1,58 @@
+others.DTA 2969 entrées
+tables\anim.sav 32776 111624 996c50a37b74294777d439b89991b552c87ff96d482d374d1e74f4cd82d75cf6
+Patch.dta 1059 entrées
+tables\anim.sav 123789484 111708 442504017fdaf3e28bf788a751fc8aef17c0215c3219f68f1425db3791bb99e8
+SabreSquadron.dta 9736 entrées
+tables\anim.sav 380737623 111708 442504017fdaf3e28bf788a751fc8aef17c0215c3219f68f1425db3791bb99e8
+models.dta 7240 entrées
+4DS 18 type 6 - → a
+4DS 101 type 10 a → o
+4DS 156 type 10 o → p
+4DS 211 type 10 p → q
+4DS 266 type 10 q → r
+4DS 321 type 10 a → s
+4DS 376 type 10 s → t
+4DS 431 type 10 t → u
+4DS 486 type 10 u → v
+4DS 541 type 10 a → b
+4DS 596 type 10 b → c1
+4DS 652 type 10 c1 → c
+4DS 707 type 10 c → d1
+4DS 763 type 10 d1 → d
+4DS 818 type 10 d → e
+4DS 873 type 10 e → f1
+4DS 929 type 10 f1 → f
+4DS 984 type 10 d → g
+4DS 1039 type 10 g → h
+4DS 1094 type 10 h → i
+4DS 1149 type 10 i → j
+4DS 1204 type 10 d → k
+4DS 1259 type 10 k → l
+4DS 1314 type 10 l → m
+4DS 1369 type 10 m → n
+4DS 1424 type 6 - → lie1
+4DS 1510 type 6 - → lie2
+4DS 1596 type 6 - → lie3
+4DS 1682 type 6 - → lie4
+4DS 1768 type 6 - → cameraFPV
+5DS a 0 0.0 0.80732 -0.0
+5DS a 20 0.07135 0.80617 0.32254
+5DS a 40 0.4621 0.17951 0.73982
+5DS a 60 0.29234 0.20018 0.74321
+5DS a 83 0.33011 0.18342 0.75731
+5DS cameraFPV 0 -0.0 1.53722 0.09518
+5DS cameraFPV 20 -0.23952 1.42828 0.38491
+5DS cameraFPV 40 0.01954 0.26937 1.24716
+5DS cameraFPV 60 -0.09502 0.16466 1.32422
+5DS cameraFPV 83 -0.05685 0.17588 1.33625
+5DS lie1 0 0.65419 0.25171 0.30803
+5DS lie1 83 0.65419 0.25171 0.30803
+5DS lie2 0 0.34113 0.2441 0.59919
+5DS lie2 83 0.34113 0.2441 0.59919
+5DS lie3 0 0.18729 0.24233 0.94036
+5DS lie3 83 0.18729 0.24233 0.94036
+5DS lie4 0 -0.20868 0.24607 1.12983
+5DS lie4 83 -0.20868 0.24607 1.12983
+2016 5DS dont 42 avec death ou smrt.
+124 pistes lie à deux positions identiques dans 31 clips.
+88 références sélectionnées, 43 noms distincts.

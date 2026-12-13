@@ -1,0 +1,12 @@
+HD2_SabreSquadron.exe
+inspect_pe_imports
+ev_3a38e6a7bba93865ee99c5ddc91ac8b52337aeedb31fb028de158189770a47bf
+1eebde4710f800f712a05b1ecee2ba862c144f478df89b58e54c912e857ee78c
+
+LS3DF.dll
+inspect_native_exports
+ev_66d62888c310647662cf8a3cfbe31bc9b9d72f5e905faf0e9e06abff063ba09f
+12c61eed2aec0c45700ad0a5ddfd7cbb3cbf0ea15ec67de155790bb24e7756ee
+
+Les deux relevés REA portent sur les tables PE.
+Les essais x86 et les contrôles DTA sont des mesures séparées, décrites page 11.

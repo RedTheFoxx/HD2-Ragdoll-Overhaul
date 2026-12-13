@@ -1,0 +1,57 @@
+# HD2 Ragdoll Overhaul · 4.2.0 ("Uniform-Calibrated Self-Collision + Code Review")
+
+Plugin ASI 32 bits pour **Hidden & Dangerous 2 · Sabre Squadron**, client GOG *Courage Under Fire*. Destiné au solo (retirer avant le multijoueur).
+
+La version 4.2.0 conserve le pipeline **100 % ragdoll immédiat dès la mort (`Mode=3`, `HybridPercent=0`)** et apporte une revue complète du code et de l’auto-collision :
+
+- **Auto-collision calibrée sur l’épaisseur réelle des uniformes (104 paires)** — Séparation stricte entre les rayons d’auto-collision `selfRadius` (mesurés sur les maillages `.4ds` en uniforme/manteau : torse `0,146 m`, abdomen/bassin `0,138 m`, cou `0,072 m`, bras `0,062 m`, avant-bras `0,052 m`, mains `0,042 m`, cuisses `0,088 m`, tibias `0,070 m`, bottes `0,050 m`) et les 24 sondes de collision sol/murs inchangées (zéro lévitation au sol), suppression de la réduction `0,82×`, raideur d’auto-collision resserrée (`alphaTilde = 3.0e-5 / h^2`), ajout de 26 paires manquantes (cou/col, bassin/abdomen vs haut du bras, mains vs biceps et pieds) et frottement statique tissu-sur-tissu.
+- **Zéro sursaut initial (`selfSlack`)** — Relâchement progressif des chevauchements initiaux de pose (ex. mains saisissant un fusil à `t = 0`).
+- **Correction du réveil tardif après `8,5 s`** — `lastWakeAge` / `wokenFromSleep` permettent à un cadavre endormi depuis plus de `8,5 s` de réagir à une balle ou une explosion et de se rendormir sans rejouer les réflexes d’agonie.
+- **Corrections complémentaires** — Sortie d’eau (`inWater`), lecture d’abdomen hybride sur le nœud canonique `13`, éviction circulaire des slots actifs et suppression du code mort.
+
+**Validation effectuée hors jeu en émulation x86 Unicorn + tests numériques/collision complets (aucun lancement de partie).**
+
+## Ce que change le solveur v4.2.0 (`Mode=3`)
+
+1. **17 corps rigides articulés + 16 articulations anatomiques 6-DOF** — Bassin, abdomen, thorax, cou, tête, bras, avant-bras, mains, cuisses, tibias et pieds disposent chacun d’une masse physique réelle (~84 kg total) et d’un tenseur d’inertie principal (torsion longitudinale, flexion/extension, abduction).
+2. **Fréquence continue 120 Hz + interpolation plein taux** — Remplace la cadence native par blocs de `100 ms` : les 17 corps avancent par pas fixes de `8,333 ms` avec interpolation quaternion/position à chaque frame (158+ Hz fluides), et bruitage sonore natif à l’impact (`0x7CE260`).
+3. **Auto-collision capsule-vs-capsule calibrée uniforme (`SelfCollision=1`, 104 paires)** — Empêche les bras, avant-bras, mains, jambes, bottes et vêtements/manteaux de traverser le torse ou de se croiser tout en gardant les contacts sol/mur exacts.
+4. **Frottement de Coulomb local + rebond réaliste** — Plus de freinage global `supportCount` qui ralentissait des membres encore en l’air, et plus de rebonds élastiques : les corps mordent le sol (`GroundFriction`, `ReboundPercent`) et s’immobilisent par critère d’énergie réelle.
+5. **Contrôleur biomécanique actif (Euphoria)** — Couples articulaires bornés en N·m pilotant :
+   - **Tête (`HIT_HEAD`)** : effondrement immédiat sans tonus musculaire.
+   - **Appui & pas de rattrapage (`StumbleStep`, `FootPlantMs`)** : calcul du centre de masse et bascule dynamique du pied libre vers le *Capture Point* avant de céder.
+   - **Parade au sol (`BraceStrength`)** : extension du bras vers la direction de chute, flexion du coude amortissante et extension du poignet.
+   - **Saisie de rebord/mur (`GripStrength`, `GripMs`)** & **mouvements résiduels (`ReactionMode`)**.
+6. **Synchronisation moteur complète** — Synchronise `P[0..15]`, `S[0..10]`, `actor+0x30`, la détection d’eau (`flags & 0x10000`), la mise en veille (`C+0x68D0=0`) et le réveil immédiat sur impact de balle ou souffle (`0x7B36C4`, `0x7B89DC`), avec repli automatique en `Mode=2` pour véhicules ou rigs incomplets.
+
+## Modes et profils sous Lutris
+
+Fermer le jeu. Depuis le dossier `plugin` :
+
+- Installation / mise à jour : `bash installer.sh upgrade [naturel|observation|expressif]`
+
+| Mode | Rôle |
+|---|---|
+| `Mode=0` | Désactivé |
+| `Mode=1` | Observation native sans modification |
+| `Mode=2` | Ancien mode hybride Verlet v3 |
+| `Mode=3` | **Solveur 17 corps rigides XPBD + Euphoria v4 (défaut / Expressif)** |
+
+## Réglages notables (`[Ragdoll]`)
+
+| Clé | Naturel | Expressif | Effet |
+|---|---:|---:|---|
+| Mode | 3 | 3 | `3` = Solveur 17 corps rigides XPBD |
+| GravityPercent | 125 | 135 | Gravité (`100 = -9,81 m/s²`) |
+| ReboundPercent / GroundFriction | 12 / 80 | 10 / 85 | Impact sourd et adhérence Coulomb locale |
+| SelfCollision | 1 | 1 | Auto-collision capsule-vs-capsule |
+| HybridPercent / HandoffPercent / MotionCarry | 0 / 32 / 85 | 0 / 30 / 90 | `0` = ragdoll immédiat 100 % plugin (zéro clip de mort natif) |
+| EuphoriaStrength / StumbleStep / BraceStrength | 80 / 75 / 85 | 95 / 85 / 90 | Chorégraphies procédurales actives, pas de rattrapage, parade au sol |
+| FootPlantMs | 360 | 440 | Durée d'appui des chorégraphies procédurales (`STAGGER`/`KNEE`/`FOLD`) |
+| ReactionMode / ReactionStrength / ReactionMs | 1 / 65 / 1600 | 2 / 85 / 2200 | Ondes post-impact sur blessés |
+| Trace | 1 | 2 | Niveau de journalisation (`HD2.RagdollOverhaul.log`) |
+
+## Vérification hors jeu
+
+Compilation et suite complète : `bash build.sh && bash test.sh` ([resultats.txt](tests/resultats.txt)).
+Vérifier dans `scripts/HD2.RagdollOverhaul.log` les lignes `HD2 Ragdoll Overhaul 4.2.0 | mode=3`, `SHA256 OK`, `ready: 9 calls`, puis `solver=xpbd17` (`mode=4`).

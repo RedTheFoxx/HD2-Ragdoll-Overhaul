@@ -1,0 +1,764 @@
+#pragma once
+#include "math3d.h"
+
+namespace rb {
+
+constexpr int NUM_BODIES = 17;
+constexpr int NUM_JOINTS = 16;
+constexpr int NUM_BONES  = 23;
+constexpr int NUM_PROBES = 24;
+constexpr int MAX_CONTACTS = 32;
+
+// Game's 23 graphical skeleton frames (0x816d18 order):
+//  0:u(FootL)  1:q(FootR)  2:t(ShinL)  3:p(ShinR)  4:e(ChestTop) 5:f1(Neck) 6:f(Head)
+//  7:d1(UpLumbar) 8:d(Thorax) 9:b(PelvisLumbar) 10:s(ThighL) 11:o(ThighR)
+//  12:c1(Lumbar1) 13:c(Lumbar2) 14:g(ClavR) 15:k(ClavL) 16:h(UArmR) 17:l(UArmL)
+//  18:i(FArmR) 19:m(FArmL) 20:j(HandR) 21:n(HandL) 22:a(Pelvis)
+constexpr int BONE_TOPO_ORDER[NUM_BONES] = {
+    22, 9, 12, 13, 7, 8, 4, 5, 6,
+    15, 17, 19, 21,
+    14, 16, 18, 20,
+    10, 2, 0,
+    11, 3, 1
+};
+
+enum BodyId : uint8_t {
+    B_PELVIS  = 0,
+    B_ABDOMEN = 1,
+    B_THORAX  = 2,
+    B_NECK    = 3,
+    B_HEAD    = 4,
+    B_UARM_L  = 5,
+    B_FARM_L  = 6,
+    B_HAND_L  = 7,
+    B_UARM_R  = 8,
+    B_FARM_R  = 9,
+    B_HAND_R  = 10,
+    B_THIGH_L = 11,
+    B_SHIN_L  = 12,
+    B_FOOT_L  = 13,
+    B_THIGH_R = 14,
+    B_SHIN_R  = 15,
+    B_FOOT_R  = 16
+};
+
+enum JointId : uint8_t {
+    J_SPINE_LOW = 0,   // PELVIS -> ABDOMEN
+    J_SPINE_MID = 1,   // ABDOMEN -> THORAX
+    J_NECK      = 2,   // THORAX -> NECK
+    J_HEAD      = 3,   // NECK -> HEAD
+    J_SHLDR_L   = 4,   // THORAX -> UARM_L
+    J_ELBOW_L   = 5,   // UARM_L -> FARM_L
+    J_WRIST_L   = 6,   // FARM_L -> HAND_L
+    J_SHLDR_R   = 7,   // THORAX -> UARM_R
+    J_ELBOW_R   = 8,   // UARM_R -> FARM_R
+    J_WRIST_R   = 9,   // FARM_R -> HAND_R
+    J_HIP_L     = 10,  // PELVIS -> THIGH_L
+    J_KNEE_L    = 11,  // THIGH_L -> SHIN_L
+    J_ANKLE_L   = 12,  // SHIN_L -> FOOT_L
+    J_HIP_R     = 13,  // PELVIS -> THIGH_R
+    J_KNEE_R    = 14,  // THIGH_R -> SHIN_R
+    J_ANKLE_R   = 15   // SHIN_R -> FOOT_R
+};
+
+enum HitZone : uint8_t {
+    HIT_UNKNOWN = 0,
+    HIT_HEAD    = 1,
+    HIT_TORSO   = 2,
+    HIT_ARM_A   = 3,   // L side (points 5,6)
+    HIT_ARM_B   = 4,   // R side (points 8,9)
+    HIT_LEG_A   = 5,   // L side (points 11,12)
+    HIT_LEG_B   = 6,   // R side (points 14,15)
+    HIT_BLAST   = 7
+};
+
+enum Archetype : uint8_t {
+    ARCH_DROP    = 0,  // Instant slack collapse (e.g. head hit)
+    ARCH_STAGGER = 1,  // Stagger / protective step attempt before giving way
+    ARCH_KNEE    = 2,  // Asymmetric knee fold & torso forward pitch
+    ARCH_SPIN    = 3,  // Upper-body twist with trailing arm swing
+    ARCH_FOLD    = 4,  // Midsection fold / slump
+    ARCH_BLAST   = 5   // High-energy aerodynamic limb spread + brief curl
+};
+
+struct RbConfig {
+    int gravityPercent;    // 80..250 (100 = -9.81 m/s^2)
+    int reboundPercent;    // 0..100
+    int groundFriction;    // 0..100
+    int inertiaPercent;    // 50..150
+    int hitForcePercent;   // 20..120
+    int bodyVar;           // 0..100
+    int armVar;            // 0..100
+    int jointVariety;      // 0..100
+    int restDelayMs;       // 1000..4500
+    int jointResistance;   // 0..100
+    int relaxMs;           // 100..1500
+    int gripStrength;      // 0..100
+    int gripMs;            // 100..1500
+    int euphoriaStrength;  // 0..100
+    int stumbleStep;       // 0..100
+    int braceStrength;     // 0..100
+    int footPlantMs;       // 0..600
+    int selfCollision;     // 0..1
+    int reactionMode;      // 0..2
+    int reactionStrength;  // 0..100
+    int reactionMs;        // 350..3800
+    int motionCarry;       // 0..100
+};
+
+struct RigidBody {
+    Vec3 x, prevX, renderX, v, omega;
+    Quat q, prevQ, renderQ;
+    float mass, invMass, radius, selfRadius, boundR;
+    Vec3 invILocal;
+    Vec3 proxLocal, distLocal;
+    bool grounded;
+    bool selfTouched;
+};
+
+struct Joint {
+    uint8_t parent, child;
+    Vec3 rParent, rChild;
+    Quat qParentRef, qChildRef;
+    float swingXMin, swingXMax;
+    float swingZMin, swingZMax;
+    float twistMin, twistMax;
+    float damping;
+    float initSlack;
+
+    // Set every substep by biomechanical controller:
+    Quat targetRelQ;
+    float motorStiffness;
+    float motorMaxTorque;
+    bool motorActive;
+
+    // XPBD per-substep Lagrange multipliers:
+    Vec3 lambdaPos;
+    Vec3 lambdaLimit;
+    Vec3 lambdaMotor;
+};
+
+struct ProbeState {
+    uint8_t bodyId;
+    bool checkWater;
+    bool inContact;
+    float radius;
+    float muS, muD;
+    Vec3 localOffset;
+    Vec3 safePos;
+    Vec3 normal;
+};
+
+struct WorldContact {
+    uint8_t bodyId;
+    Vec3 localAnchor;
+    Vec3 planePoint;
+    Vec3 normal;
+    float restitution;
+    float muS, muD;
+    float lambdaN;
+    Vec3 lambdaT;
+};
+
+struct GripState {
+    int handBody;     // 0 = unused, B_HAND_L (7) or B_HAND_R (10)
+    Vec3 localAnchor;
+    Vec3 anchor;
+    Vec3 normal;
+    float elapsed, lost, maxForce;
+    bool spent;
+    Vec3 lambda;
+};
+
+struct SelfCollisionPair {
+    uint8_t a, b;
+};
+
+// Non-adjacent capsule pairs covering uniform jacket/coat/trouser clearance without shoulder/hip pinching.
+constexpr SelfCollisionPair SELF_COLLISION_PAIRS[] = {
+    // Head vs forearms/hands/legs
+    {B_HEAD, B_FARM_L}, {B_HEAD, B_HAND_L},
+    {B_HEAD, B_FARM_R}, {B_HEAD, B_HAND_R},
+    {B_HEAD, B_THIGH_L}, {B_HEAD, B_SHIN_L}, {B_HEAD, B_FOOT_L},
+    {B_HEAD, B_THIGH_R}, {B_HEAD, B_SHIN_R}, {B_HEAD, B_FOOT_R},
+    // Neck/collar vs forearms/hands/shins/feet
+    {B_NECK, B_FARM_L}, {B_NECK, B_HAND_L},
+    {B_NECK, B_FARM_R}, {B_NECK, B_HAND_R},
+    {B_NECK, B_SHIN_L}, {B_NECK, B_FOOT_L},
+    {B_NECK, B_SHIN_R}, {B_NECK, B_FOOT_R},
+    // Pelvis vs arms/hands/shins/feet
+    {B_PELVIS, B_UARM_L}, {B_PELVIS, B_FARM_L}, {B_PELVIS, B_HAND_L},
+    {B_PELVIS, B_UARM_R}, {B_PELVIS, B_FARM_R}, {B_PELVIS, B_HAND_R},
+    {B_PELVIS, B_SHIN_L}, {B_PELVIS, B_FOOT_L},
+    {B_PELVIS, B_SHIN_R}, {B_PELVIS, B_FOOT_R},
+    // Abdomen vs arms/hands/shins/feet (exclude adjacent B_THIGH sockets which overlap pelvis anatomy)
+    {B_ABDOMEN, B_UARM_L}, {B_ABDOMEN, B_FARM_L}, {B_ABDOMEN, B_HAND_L},
+    {B_ABDOMEN, B_UARM_R}, {B_ABDOMEN, B_FARM_R}, {B_ABDOMEN, B_HAND_R},
+    {B_ABDOMEN, B_SHIN_L}, {B_ABDOMEN, B_FOOT_L},
+    {B_ABDOMEN, B_SHIN_R}, {B_ABDOMEN, B_FOOT_R},
+    // Thorax vs forearms/hands/legs
+    {B_THORAX, B_FARM_L}, {B_THORAX, B_HAND_L},
+    {B_THORAX, B_FARM_R}, {B_THORAX, B_HAND_R},
+    {B_THORAX, B_THIGH_L}, {B_THORAX, B_SHIN_L}, {B_THORAX, B_FOOT_L},
+    {B_THORAX, B_THIGH_R}, {B_THORAX, B_SHIN_R}, {B_THORAX, B_FOOT_R},
+    // Same-arm hand vs upper arm
+    {B_UARM_L, B_HAND_L}, {B_UARM_R, B_HAND_R},
+    // Left arm vs Right arm
+    {B_UARM_L, B_UARM_R}, {B_UARM_L, B_FARM_R}, {B_UARM_L, B_HAND_R},
+    {B_FARM_L, B_UARM_R}, {B_FARM_L, B_FARM_R}, {B_FARM_L, B_HAND_R},
+    {B_HAND_L, B_UARM_R}, {B_HAND_L, B_FARM_R}, {B_HAND_L, B_HAND_R},
+    // Left arm vs Legs (including boots)
+    {B_UARM_L, B_THIGH_L}, {B_UARM_L, B_SHIN_L}, {B_UARM_L, B_FOOT_L},
+    {B_UARM_L, B_THIGH_R}, {B_UARM_L, B_SHIN_R}, {B_UARM_L, B_FOOT_R},
+    {B_FARM_L, B_THIGH_L}, {B_FARM_L, B_SHIN_L}, {B_FARM_L, B_FOOT_L},
+    {B_FARM_L, B_THIGH_R}, {B_FARM_L, B_SHIN_R}, {B_FARM_L, B_FOOT_R},
+    {B_HAND_L, B_THIGH_L}, {B_HAND_L, B_SHIN_L}, {B_HAND_L, B_FOOT_L},
+    {B_HAND_L, B_THIGH_R}, {B_HAND_L, B_SHIN_R}, {B_HAND_L, B_FOOT_R},
+    // Right arm vs Legs (including boots)
+    {B_UARM_R, B_THIGH_L}, {B_UARM_R, B_SHIN_L}, {B_UARM_R, B_FOOT_L},
+    {B_UARM_R, B_THIGH_R}, {B_UARM_R, B_SHIN_R}, {B_UARM_R, B_FOOT_R},
+    {B_FARM_R, B_THIGH_L}, {B_FARM_R, B_SHIN_L}, {B_FARM_R, B_FOOT_L},
+    {B_FARM_R, B_THIGH_R}, {B_FARM_R, B_SHIN_R}, {B_FARM_R, B_FOOT_R},
+    {B_HAND_R, B_THIGH_L}, {B_HAND_R, B_SHIN_L}, {B_HAND_R, B_FOOT_L},
+    {B_HAND_R, B_THIGH_R}, {B_HAND_R, B_SHIN_R}, {B_HAND_R, B_FOOT_R},
+    // Left leg vs Right leg
+    {B_THIGH_L, B_THIGH_R}, {B_THIGH_L, B_SHIN_R}, {B_THIGH_L, B_FOOT_R},
+    {B_SHIN_L, B_THIGH_R},  {B_SHIN_L, B_SHIN_R},  {B_SHIN_L, B_FOOT_R},
+    {B_FOOT_L, B_THIGH_R},  {B_FOOT_L, B_SHIN_R},  {B_FOOT_L, B_FOOT_R}
+};
+
+constexpr int NUM_SELF_COLLISION_PAIRS = int(sizeof(SELF_COLLISION_PAIRS) / sizeof(SELF_COLLISION_PAIRS[0]));
+static_assert(NUM_SELF_COLLISION_PAIRS == 104);
+
+struct Rig {
+    RigidBody bodies[NUM_BODIES];
+    Joint joints[NUM_JOINTS];
+    ProbeState probes[NUM_PROBES];
+    WorldContact contacts[MAX_CONTACTS];
+    int numContacts;
+    Quat boneBindOffset[NUM_BONES];
+    bool relaxHelperBind[NUM_BONES];
+    Vec3 pelvisBoneOffsetLocal;
+
+    uint32_t id;
+    uint32_t seed;
+    uint32_t pattern;
+    uint8_t hitZone;
+    uint8_t archetype;
+    float asymmetry;
+    Vec3 hitDir;
+
+    float age;
+    float lastWakeAge;
+    float accum;
+    uint32_t substepCount;
+    uint32_t colCounter;
+    float sleepAccum;
+    float waterSurfaceY;
+    bool inWater;
+    bool asleep;
+    bool wokenFromSleep;
+    bool pendingThud;
+    bool thudPlayed;
+
+    GripState grip;
+    float braceHeld[2];
+    bool stepActive;
+    uint8_t stepLeg;   // 0 = L, 1 = R
+    uint8_t stepCount;
+    float stepTimer;
+    float choreographyDur;
+    bool reacted;
+    bool stopped;
+    float selfSlack[NUM_SELF_COLLISION_PAIRS];
+
+    uint32_t selfContactCount;
+    uint32_t worldContactCount;
+};
+
+inline uint8_t classifyHitMask(uint32_t mask) {
+    if (mask & 0x4000u) return HIT_BLAST;
+    if (mask & 1u) return HIT_HEAD;
+    if (mask & 16u) return HIT_LEG_A;
+    if (mask & 32u) return HIT_LEG_B;
+    if (mask & 2u) return HIT_ARM_A;
+    if (mask & 4u) return HIT_ARM_B;
+    if (mask & 8u) return HIT_TORSO;
+    return HIT_UNKNOWN;
+}
+
+inline int nativePointToBody(int ptIdx) {
+    switch (ptIdx) {
+        case 0: return B_PELVIS;
+        case 1: return B_ABDOMEN;
+        case 2: return B_THORAX;
+        case 3: return B_HEAD;
+        case 4:
+        case 5: return B_UARM_L;
+        case 6: return B_FARM_L;
+        case 7:
+        case 8: return B_UARM_R;
+        case 9: return B_FARM_R;
+        case 10:
+        case 11: return B_THIGH_L;
+        case 12: return B_SHIN_L;
+        case 13:
+        case 14: return B_THIGH_R;
+        case 15: return B_SHIN_R;
+        default: return B_THORAX;
+    }
+}
+
+inline Quat computeGraphicBoneDriveRot(const Rig& rig, int boneIdx, bool useRender) {
+    auto bodyQ = [&](int id) {
+        return useRender ? rig.bodies[id].renderQ : rig.bodies[id].q;
+    };
+    switch (boneIdx) {
+        case 22: return bodyQ(B_PELVIS);   // a
+        case 9:  return quatSlerp(bodyQ(B_PELVIS), bodyQ(B_ABDOMEN), 0.35f);  // b
+        case 12: return quatSlerp(bodyQ(B_PELVIS), bodyQ(B_ABDOMEN), 0.70f);  // c1
+        case 13: return bodyQ(B_ABDOMEN);                                     // c
+        case 7:  return quatSlerp(bodyQ(B_ABDOMEN), bodyQ(B_THORAX), 0.65f);  // d1
+        case 8:
+        case 14:
+        case 15: return bodyQ(B_THORAX);   // d, g, k (places shoulder pivots at exact physics coords!)
+        case 4:  return bodyQ(B_NECK);     // e (rotates neck->head around e)
+        case 5:
+        case 6:  return bodyQ(B_HEAD);     // f1, f
+        case 17: return bodyQ(B_UARM_L);   // l
+        case 19: return bodyQ(B_FARM_L);   // m
+        case 21: return bodyQ(B_HAND_L);   // n
+        case 16: return bodyQ(B_UARM_R);   // h
+        case 18: return bodyQ(B_FARM_R);   // i
+        case 20: return bodyQ(B_HAND_R);   // j
+        case 10: return bodyQ(B_THIGH_L);  // s
+        case 2:  return bodyQ(B_SHIN_L);   // t
+        case 0:  return bodyQ(B_FOOT_L);   // u
+        case 11: return bodyQ(B_THIGH_R);  // o
+        case 3:  return bodyQ(B_SHIN_R);   // p
+        case 1:  return bodyQ(B_FOOT_R);   // q
+        default: return bodyQ(B_PELVIS);
+    }
+}
+
+inline Quat computeGraphicBoneWorldRot(const Rig& rig, int boneIdx, bool useRender) {
+    return quatNormalize(quatMul(computeGraphicBoneDriveRot(rig, boneIdx, useRender),
+                                 rig.boneBindOffset[boneIdx]));
+}
+
+inline Vec3 bodyEndpointWorld(const RigidBody& b, bool distal, bool useRender) {
+    Vec3 x = useRender ? b.renderX : b.x;
+    Quat q = useRender ? b.renderQ : b.q;
+    return x + quatRotate(q, distal ? b.distLocal : b.proxLocal);
+}
+
+inline uint8_t selectInitialArchetype(uint32_t seed, uint8_t hitZone, bool standing) {
+    if (hitZone == HIT_HEAD) return ARCH_DROP;
+    if (hitZone == HIT_BLAST) return ARCH_BLAST;
+    uint32_t h = (seed ^ 0x517cc1b7u) * 0x9e3779b9u;
+    h ^= h >> 16;
+    h *= 0x85ebca6bu;
+    h ^= h >> 13;
+    XorRng r{h | 1u};
+    float u = r.unit01();
+    if (!standing) {
+        return (u < 0.45f) ? ARCH_FOLD : (u < 0.80f) ? ARCH_SPIN : ARCH_KNEE;
+    }
+    if (hitZone == HIT_LEG_A || hitZone == HIT_LEG_B) {
+        if (u < 0.52f) return ARCH_KNEE;
+        if (u < 0.82f) return ARCH_STAGGER;
+        return ARCH_SPIN;
+    }
+    if (hitZone == HIT_ARM_A || hitZone == HIT_ARM_B) {
+        if (u < 0.50f) return ARCH_SPIN;
+        if (u < 0.80f) return ARCH_STAGGER;
+        return ARCH_FOLD;
+    }
+    if (u < 0.30f) return ARCH_STAGGER;
+    if (u < 0.56f) return ARCH_KNEE;
+    if (u < 0.78f) return ARCH_SPIN;
+    return ARCH_FOLD;
+}
+
+inline void makeCapsuleBody(RigidBody& b, Vec3 proxWorld, Vec3 distWorld, Quat qWorld,
+                            float mass, float radius, float selfRadius, float minSpan) {
+    Vec3 span = distWorld - proxWorld;
+    float length = len(span);
+    if (length < minSpan) length = minSpan;
+    float half = 0.5f * length;
+    Vec3 axis = normalizeSafe(span, quatRotate(qWorld, {0.f, 1.f, 0.f}));
+    Vec3 center = proxWorld + axis * half;
+    Vec3 proxWorldFixed = center - axis * half;
+    Vec3 distWorldFixed = center + axis * half;
+
+    b.x = center;
+    b.prevX = center;
+    b.renderX = center;
+    b.v = {};
+    b.omega = {};
+    b.q = quatNormalize(qWorld);
+    b.prevQ = b.q;
+    b.renderQ = b.q;
+    b.mass = mass;
+    b.invMass = mass > 0.f ? (1.f / mass) : 0.f;
+    b.radius = radius;
+    b.selfRadius = selfRadius;
+    b.boundR = half + selfRadius;
+    b.proxLocal = quatInvRotate(b.q, proxWorldFixed - center);
+    b.distLocal = quatInvRotate(b.q, distWorldFixed - center);
+
+    float iTrans = mass * (length * length / 12.f + radius * radius * 0.25f);
+    float iAxial = mass * (radius * radius * 0.5f);
+    float minITrans = mass * 0.0040f;
+    float minIAxial = mass * 0.0035f;
+    if (iTrans < minITrans) iTrans = minITrans;
+    if (iAxial < minIAxial) iAxial = minIAxial;
+    Vec3 spanLoc = b.distLocal - b.proxLocal;
+    if (fabsf(spanLoc.x) >= fabsf(spanLoc.y) && fabsf(spanLoc.x) >= fabsf(spanLoc.z)) {
+        b.invILocal = {1.f / iAxial, 1.f / iTrans, 1.f / iTrans};
+    } else if (fabsf(spanLoc.z) >= fabsf(spanLoc.y)) {
+        b.invILocal = {1.f / iTrans, 1.f / iTrans, 1.f / iAxial};
+    } else {
+        b.invILocal = {1.f / iTrans, 1.f / iAxial, 1.f / iTrans};
+    }
+    b.grounded = false;
+    b.selfTouched = false;
+}
+
+inline void initJoint(Rig& rig, int idx, uint8_t parent, uint8_t child, Vec3 pivotWorld,
+                      Quat qParentRef, Quat qChildRef,
+                      float xMinDeg, float xMaxDeg, float zMinDeg, float zMaxDeg,
+                      float twMinDeg, float twMaxDeg, bool isHinge, float damping,
+                      uint32_t seed, int varietyPct) {
+    Joint& j = rig.joints[idx];
+    const RigidBody& p = rig.bodies[parent];
+    const RigidBody& c = rig.bodies[child];
+    j.parent = parent;
+    j.child = child;
+    j.rParent = quatInvRotate(p.q, pivotWorld - p.x);
+    j.rChild = quatInvRotate(c.q, pivotWorld - c.x);
+    j.qParentRef = quatNormalize(qParentRef);
+    j.qChildRef = quatNormalize(qChildRef);
+    j.damping = damping;
+
+    float v = clampf(varietyPct * 0.01f, 0.f, 1.f);
+    XorRng r{(seed ^ uint32_t((idx + 17) * 0x9e3779b9u)) | 1u};
+    auto jv = [&](float deg, float spread) {
+        return deg * (1.f + r.signedUnit() * spread * v) * DEG2RAD;
+    };
+    j.swingXMin = jv(xMinDeg, isHinge ? 0.05f : 0.14f);
+    j.swingXMax = jv(xMaxDeg, isHinge ? 0.05f : 0.14f);
+    j.swingZMin = jv(zMinDeg, isHinge ? 0.05f : 0.14f);
+    j.swingZMax = jv(zMaxDeg, isHinge ? 0.05f : 0.14f);
+    j.twistMin  = jv(twMinDeg, 0.12f);
+    j.twistMax  = jv(twMaxDeg, 0.12f);
+    if (j.swingXMin > j.swingXMax) { float m = 0.5f * (j.swingXMin + j.swingXMax); j.swingXMin = j.swingXMax = m; }
+    if (j.swingZMin > j.swingZMax) { float m = 0.5f * (j.swingZMin + j.swingZMax); j.swingZMin = j.swingZMax = m; }
+    if (j.twistMin > j.twistMax)   { float m = 0.5f * (j.twistMin + j.twistMax);   j.twistMin = j.twistMax = m; }
+
+    // Measure any extreme initial animation pose overshoot so initial frames gently relax.
+    Quat qJA = quatMul(p.q, j.qParentRef);
+    Quat qJB = quatMul(c.q, j.qChildRef);
+    Quat qRel = quatMul(quatConj(qJA), qJB);
+    Quat qSwing, qTwist;
+    swingTwistDecompose(qRel, {0.f, 1.f, 0.f}, qSwing, qTwist);
+    Vec3 sw = quatToRotVec(qSwing);
+    float tw = 2.f * atan2f(clampf(qTwist.y, -1.f, 1.f), clampf(qTwist.w, -1.f, 1.f));
+    float ov = 0.f;
+    if (sw.x < j.swingXMin) ov = fmaxf(ov, j.swingXMin - sw.x);
+    if (sw.x > j.swingXMax) ov = fmaxf(ov, sw.x - j.swingXMax);
+    if (sw.z < j.swingZMin) ov = fmaxf(ov, j.swingZMin - sw.z);
+    if (sw.z > j.swingZMax) ov = fmaxf(ov, sw.z - j.swingZMax);
+    if (tw < j.twistMin)    ov = fmaxf(ov, j.twistMin - tw);
+    if (tw > j.twistMax)    ov = fmaxf(ov, tw - j.twistMax);
+    j.initSlack = clampf(ov + 0.02f, 0.f, 0.75f);
+
+    j.targetRelQ = quatIdentity();
+    j.motorStiffness = 0.f;
+    j.motorMaxTorque = 0.f;
+    j.motorActive = false;
+    j.lambdaPos = {};
+    j.lambdaLimit = {};
+    j.lambdaMotor = {};
+}
+
+inline void addProbe(Rig& rig, int idx, uint8_t bodyId, Vec3 worldPos, float radius,
+                     const RbConfig& cfg, bool checkWater = false) {
+    ProbeState& pr = rig.probes[idx];
+    const RigidBody& b = rig.bodies[bodyId];
+    pr.bodyId = bodyId;
+    pr.checkWater = checkWater;
+    pr.inContact = false;
+    pr.radius = radius;
+    float fric = clampf(cfg.groundFriction * 0.01f, 0.f, 1.f);
+    pr.muS = 0.55f + 0.45f * fric;
+    pr.muD = 0.45f + 0.40f * fric;
+    pr.localOffset = quatInvRotate(b.q, worldPos - b.x);
+    pr.safePos = worldPos;
+    pr.normal = {0.f, 1.f, 0.f};
+}
+
+inline bool initRigFromGraphicBones(Rig& rig, const RbConfig& cfg, uint32_t fallId, uint32_t seed,
+                                    uint8_t hitZone, Vec3 hitDir,
+                                    const Vec3 bonePos[NUM_BONES], const Quat boneRot[NUM_BONES],
+                                    Vec3 inheritedVel,
+                                    const Vec3* hybridLinVel = nullptr,
+                                    const Vec3* hybridAngVel = nullptr) {
+    rig = {};
+    rig.id = fallId;
+    rig.seed = seed ? seed : 1u;
+    XorRng rng{rig.seed};
+    rng.signedUnit();
+    rig.pattern = rng.state;
+    rig.hitZone = hitZone;
+    rig.hitDir = finiteVec(hitDir) ? normalizeSafe(hitDir, {0.f, 0.f, 1.f}) : Vec3{0.f, 0.f, 1.f};
+    rig.asymmetry = rng.signedUnit();
+
+    // 1. Standing check & archetype
+    bool standing = (bonePos[4].y - bonePos[0].y > 0.85f) ||
+                    (bonePos[22].y - 0.5f * (bonePos[0].y + bonePos[1].y) > 0.48f);
+    rig.archetype = selectInitialArchetype(rig.seed, hitZone, standing);
+    rig.choreographyDur = 0.75f + 0.35f * rng.unit01();
+
+    // 2. Torso & Head bodies using exact canonical na01.4ds boneRot orientations (+X=Right, +Y=Up, +Z=Fwd)
+    Quat qPelvis = quatNormalize(boneRot[22]);
+    Vec3 pelvUp = quatRotate(qPelvis, {0.f, 1.f, 0.f});
+    Vec3 hipMid = (bonePos[10] + bonePos[11]) * 0.5f;
+    Vec3 pelvisProx = hipMid - pelvUp * 0.06f;
+    makeCapsuleBody(rig.bodies[B_PELVIS], pelvisProx, bonePos[9], qPelvis, 13.5f, 0.120f, 0.138f, 0.10f);
+    rig.pelvisBoneOffsetLocal = quatInvRotate(rig.bodies[B_PELVIS].q, bonePos[22] - rig.bodies[B_PELVIS].x);
+
+    Quat qAbdomen = quatNormalize(boneRot[13]);
+    makeCapsuleBody(rig.bodies[B_ABDOMEN], bonePos[9], bonePos[8], qAbdomen, 11.5f, 0.115f, 0.138f, 0.14f);
+
+    Quat qThorax = quatNormalize(boneRot[8]);
+    makeCapsuleBody(rig.bodies[B_THORAX], bonePos[8], bonePos[4], qThorax, 18.0f, 0.125f, 0.146f, 0.18f);
+
+    Quat qNeck = quatNormalize(boneRot[4]);
+    makeCapsuleBody(rig.bodies[B_NECK], bonePos[4], bonePos[5], qNeck, 2.0f, 0.052f, 0.072f, 0.07f);
+
+    Quat qHead = quatNormalize(boneRot[6]);
+    Vec3 headUp = quatRotate(qHead, {0.f, 1.f, 0.f});
+    makeCapsuleBody(rig.bodies[B_HEAD], bonePos[6], bonePos[6] + headUp * 0.14f, qHead, 4.8f, 0.095f, 0.104f, 0.12f);
+
+    // 3. Arms using exact boneRot[shBone/elBone/wrBone] so elbow hinge +-Y matches skinned mesh!
+    const int shBone[2] = {17, 16}, elBone[2] = {19, 18}, wrBone[2] = {21, 20};
+    const uint8_t uBody[2] = {B_UARM_L, B_UARM_R}, fBody[2] = {B_FARM_L, B_FARM_R}, hBody[2] = {B_HAND_L, B_HAND_R};
+    for (int s = 0; s < 2; ++s) {
+        Vec3 shPos = bonePos[shBone[s]], elPos = bonePos[elBone[s]], wrPos = bonePos[wrBone[s]];
+        Quat qUA = quatNormalize(boneRot[shBone[s]]);
+        makeCapsuleBody(rig.bodies[uBody[s]], shPos, elPos, qUA, 2.4f, 0.046f, 0.062f, 0.18f);
+
+        Quat qFA = quatNormalize(boneRot[elBone[s]]);
+        makeCapsuleBody(rig.bodies[fBody[s]], elPos, wrPos, qFA, 1.6f, 0.038f, 0.052f, 0.18f);
+
+        Quat qHD = quatNormalize(boneRot[wrBone[s]]);
+        Vec3 handAxis = (s == 0) ? Vec3{-1.f, 0.f, 0.f} : Vec3{1.f, 0.f, 0.f};
+        Vec3 hdDir = quatRotate(qHD, handAxis);
+        makeCapsuleBody(rig.bodies[hBody[s]], wrPos, wrPos + hdDir * 0.15f, qHD, 0.7f, 0.032f, 0.042f, 0.12f);
+    }
+
+    // 4. Legs using exact boneRot[hipBone/knBone/anBone] so knee +-X & ankle +Z match skinned mesh!
+    const int hipBone[2] = {10, 11}, knBone[2] = {2, 3}, anBone[2] = {0, 1};
+    const uint8_t thBody[2] = {B_THIGH_L, B_THIGH_R}, shBody[2] = {B_SHIN_L, B_SHIN_R}, ftBody[2] = {B_FOOT_L, B_FOOT_R};
+    for (int s = 0; s < 2; ++s) {
+        Vec3 hpPos = bonePos[hipBone[s]], knPos = bonePos[knBone[s]], anPos = bonePos[anBone[s]];
+        Quat qTH = quatNormalize(boneRot[hipBone[s]]);
+        makeCapsuleBody(rig.bodies[thBody[s]], hpPos, knPos, qTH, 8.2f, 0.068f, 0.088f, 0.25f);
+
+        Quat qSH = quatNormalize(boneRot[knBone[s]]);
+        makeCapsuleBody(rig.bodies[shBody[s]], knPos, anPos, qSH, 4.2f, 0.050f, 0.070f, 0.25f);
+
+        Quat qFT = quatNormalize(boneRot[anBone[s]]);
+        Vec3 ftDir = normalizeSafe(quatRotate(qFT, {0.f, -0.059f, 0.115f}),
+                                   quatRotate(qFT, {0.f, 0.f, 1.f}));
+        makeCapsuleBody(rig.bodies[ftBody[s]], anPos, anPos + ftDir * 0.135f, qFT, 1.3f, 0.038f, 0.050f, 0.11f);
+    }
+
+    // 5. Anatomical Joints in canonical bone coordinates
+    Quat qArmL      = quatFromAxisAngle({0.f, 0.f, 1.f},  0.50f * PI_F);
+    Quat qArmR      = quatFromAxisAngle({0.f, 0.f, 1.f}, -0.50f * PI_F);
+    Quat qShldrLPar = quatFromAxisAngle({0.f, 0.f, 1.f},  0.75f * PI_F);
+    Quat qShldrRPar = quatFromAxisAngle({0.f, 0.f, 1.f}, -0.75f * PI_F);
+    int jv = cfg.jointVariety;
+
+    // Spine & Head (+X = forward flex, +Z = lean left, +Y = turn right)
+    initJoint(rig, J_SPINE_LOW, B_PELVIS,  B_ABDOMEN, bonePos[9],  quatIdentity(), quatIdentity(), -15,  28, -16, 16, -20, 20, false, 0.68f, rig.seed, jv);
+    initJoint(rig, J_SPINE_MID, B_ABDOMEN, B_THORAX,  bonePos[8],  quatIdentity(), quatIdentity(), -14,  26, -16, 16, -22, 22, false, 0.68f, rig.seed, jv);
+    initJoint(rig, J_NECK,      B_THORAX,  B_NECK,    bonePos[4],  quatIdentity(), quatIdentity(), -18,  24, -15, 15, -20, 20, false, 0.60f, rig.seed, jv);
+    initJoint(rig, J_HEAD,      B_NECK,    B_HEAD,    bonePos[5],  quatIdentity(), quatIdentity(), -24,  30, -18, 18, -36, 36, false, 0.58f, rig.seed, jv);
+
+    // Arms (+X = forward reach / elbow flex; L: -Z abduct out/up, +Z adduct down/in; R: +Z abduct out/up, -Z adduct down/in)
+    initJoint(rig, J_SHLDR_L, B_THORAX, B_UARM_L, bonePos[17], qShldrLPar, qArmL, -38, 115, -80,  52, -65, 65, false, 0.48f, rig.seed, jv);
+    initJoint(rig, J_ELBOW_L, B_UARM_L, B_FARM_L, bonePos[19], qArmL,      qArmL,  -3, 132,  -4,   4, -55, 55, true,  0.42f, rig.seed, jv);
+    initJoint(rig, J_WRIST_L, B_FARM_L, B_HAND_L, bonePos[21], qArmL,      qArmL, -52,  58, -24,  24, -18, 18, false, 0.52f, rig.seed, jv);
+
+    initJoint(rig, J_SHLDR_R, B_THORAX, B_UARM_R, bonePos[16], qShldrRPar, qArmR, -38, 115, -52,  80, -65, 65, false, 0.48f, rig.seed, jv);
+    initJoint(rig, J_ELBOW_R, B_UARM_R, B_FARM_R, bonePos[18], qArmR,      qArmR,  -3, 132,  -4,   4, -55, 55, true,  0.42f, rig.seed, jv);
+    initJoint(rig, J_WRIST_R, B_FARM_R, B_HAND_R, bonePos[20], qArmR,      qArmR, -52,  58, -24,  24, -18, 18, false, 0.52f, rig.seed, jv);
+
+    // Legs (all canonical Identity refs! Hip: -X = flex forward, L -Z / R +Z = abduct out; Knee: +X = bend backward; Ankle: +X = plantarflex)
+    initJoint(rig, J_HIP_L,   B_PELVIS,  B_THIGH_L, bonePos[10], quatIdentity(), quatIdentity(), -98,  22, -42, 16, -30, 30, false, 0.48f, rig.seed, jv);
+    initJoint(rig, J_KNEE_L,  B_THIGH_L, B_SHIN_L,  bonePos[2],  quatIdentity(), quatIdentity(),  -2, 124,  -3,  3,  -8,  8, true,  0.45f, rig.seed, jv);
+    initJoint(rig, J_ANKLE_L, B_SHIN_L,  B_FOOT_L,  bonePos[0],  quatIdentity(), quatIdentity(), -26,  42, -16, 16, -14, 14, false, 0.58f, rig.seed, jv);
+
+    initJoint(rig, J_HIP_R,   B_PELVIS,  B_THIGH_R, bonePos[11], quatIdentity(), quatIdentity(), -98,  22, -16, 42, -30, 30, false, 0.48f, rig.seed, jv);
+    initJoint(rig, J_KNEE_R,  B_THIGH_R, B_SHIN_R,  bonePos[3],  quatIdentity(), quatIdentity(),  -2, 124,  -3,  3,  -8,  8, true,  0.45f, rig.seed, jv);
+    initJoint(rig, J_ANKLE_R, B_SHIN_R,  B_FOOT_R,  bonePos[1],  quatIdentity(), quatIdentity(), -26,  42, -16, 16, -14, 14, false, 0.58f, rig.seed, jv);
+
+    // 6. Bind offsets so t=0 reproduces boneRot[0..22] identically, relaxing helper clavicle/lumbar offsets gradually.
+    for (int g = 0; g < NUM_BONES; ++g) {
+        Quat dq = computeGraphicBoneDriveRot(rig, g, false);
+        rig.boneBindOffset[g] = quatNormalize(quatMul(quatConj(dq), quatNormalize(boneRot[g])));
+    }
+    static const int helperIds[5] = {9, 12, 7, 14, 15};
+    for (int k = 0; k < 5; ++k) {
+        int g = helperIds[k];
+        if (fabsf(rig.boneBindOffset[g].w) > 0.90f) {
+            rig.relaxHelperBind[g] = true;
+        }
+    }
+
+    // 7. 24 Swept-sphere world collision probes
+    addProbe(rig, 0,  B_PELVIS,  rig.bodies[B_PELVIS].x, 0.120f, cfg, true);
+    addProbe(rig, 1,  B_ABDOMEN, rig.bodies[B_ABDOMEN].x, 0.115f, cfg);
+    addProbe(rig, 2,  B_THORAX,  rig.bodies[B_THORAX].x, 0.125f, cfg);
+    addProbe(rig, 3,  B_THORAX,  bonePos[17], 0.068f, cfg);
+    addProbe(rig, 4,  B_THORAX,  bonePos[16], 0.068f, cfg);
+    addProbe(rig, 5,  B_HEAD,    rig.bodies[B_HEAD].x + headUp * 0.03f, 0.095f, cfg);
+    addProbe(rig, 6,  B_UARM_L,  rig.bodies[B_UARM_L].x, 0.046f, cfg);
+    addProbe(rig, 7,  B_FARM_L,  bodyEndpointWorld(rig.bodies[B_FARM_L], false, false), 0.043f, cfg);
+    addProbe(rig, 8,  B_FARM_L,  bodyEndpointWorld(rig.bodies[B_FARM_L], true, false),  0.038f, cfg);
+    addProbe(rig, 9,  B_HAND_L,  bodyEndpointWorld(rig.bodies[B_HAND_L], true, false),  0.032f, cfg);
+    addProbe(rig, 10, B_UARM_R,  rig.bodies[B_UARM_R].x, 0.046f, cfg);
+    addProbe(rig, 11, B_FARM_R,  bodyEndpointWorld(rig.bodies[B_FARM_R], false, false), 0.043f, cfg);
+    addProbe(rig, 12, B_FARM_R,  bodyEndpointWorld(rig.bodies[B_FARM_R], true, false),  0.038f, cfg);
+    addProbe(rig, 13, B_HAND_R,  bodyEndpointWorld(rig.bodies[B_HAND_R], true, false),  0.032f, cfg);
+    addProbe(rig, 14, B_THIGH_L, rig.bodies[B_THIGH_L].x, 0.068f, cfg);
+    addProbe(rig, 15, B_SHIN_L,  bodyEndpointWorld(rig.bodies[B_SHIN_L], false, false), 0.054f, cfg);
+    addProbe(rig, 16, B_SHIN_L,  rig.bodies[B_SHIN_L].x, 0.050f, cfg);
+    addProbe(rig, 17, B_FOOT_L,  bodyEndpointWorld(rig.bodies[B_FOOT_L], false, false), 0.042f, cfg);
+    addProbe(rig, 18, B_FOOT_L,  bodyEndpointWorld(rig.bodies[B_FOOT_L], true, false),  0.038f, cfg);
+    addProbe(rig, 19, B_THIGH_R, rig.bodies[B_THIGH_R].x, 0.068f, cfg);
+    addProbe(rig, 20, B_SHIN_R,  bodyEndpointWorld(rig.bodies[B_SHIN_R], false, false), 0.054f, cfg);
+    addProbe(rig, 21, B_SHIN_R,  rig.bodies[B_SHIN_R].x, 0.050f, cfg);
+    addProbe(rig, 22, B_FOOT_R,  bodyEndpointWorld(rig.bodies[B_FOOT_R], false, false), 0.042f, cfg);
+    addProbe(rig, 23, B_FOOT_R,  bodyEndpointWorld(rig.bodies[B_FOOT_R], true, false),  0.038f, cfg);
+
+    // Measure initial animation pose self-collision overlaps (e.g. hands gripping a weapon) for smooth release.
+    for (int p = 0; p < NUM_SELF_COLLISION_PAIRS; ++p) {
+        const RigidBody& bA = rig.bodies[SELF_COLLISION_PAIRS[p].a];
+        const RigidBody& bB = rig.bodies[SELF_COLLISION_PAIRS[p].b];
+        float bSum = bA.boundR + bB.boundR;
+        if (lenSq(bA.x - bB.x) >= bSum * bSum) continue;
+        Vec3 cA{}, cB{};
+        closestPointsSegments(bodyEndpointWorld(bA, false, false), bodyEndpointWorld(bA, true, false),
+                              bodyEndpointWorld(bB, false, false), bodyEndpointWorld(bB, true, false), cA, cB);
+        float d = len(cA - cB);
+        float minD = bA.selfRadius + bB.selfRadius;
+        if (d < minD) rig.selfSlack[p] = fminf(minD - d, 0.08f);
+    }
+
+    // 8. Initial velocities (inherited movement or hybrid clip handoff + subtle organic variation)
+    Vec3 carryLin = inheritedVel * clampf(cfg.inertiaPercent * 0.01f, 0.4f, 1.5f);
+    carryLin = limitVec(carryLin, 5.5f);
+    float spinMult = (rig.archetype == ARCH_DROP) ? 0.35f : 1.f;
+    float bodySpin = cfg.bodyVar * 0.018f * spinMult;
+    float armSpin = cfg.armVar * 0.024f * spinMult;
+    Vec3 torsoSpin{rng.signedUnit() * bodySpin * 0.6f, rng.signedUnit() * bodySpin * 1.1f, rng.signedUnit() * bodySpin * 0.6f};
+    float hybridScale = clampf(cfg.motionCarry * 0.01f, 0.f, 1.f);
+
+    for (int i = 0; i < NUM_BODIES; ++i) {
+        RigidBody& b = rig.bodies[i];
+        if (hybridLinVel && finiteVec(hybridLinVel[i])) {
+            b.v = limitVec(hybridLinVel[i] * hybridScale, 7.5f);
+        } else {
+            b.v = carryLin;
+        }
+        if (hybridAngVel && finiteVec(hybridAngVel[i])) {
+            b.omega = limitVec(hybridAngVel[i] * hybridScale, 8.f);
+        } else if (i == B_THORAX || i == B_ABDOMEN || i == B_HEAD) {
+            b.omega = torsoSpin;
+        } else if (i >= B_UARM_L && i <= B_HAND_R) {
+            b.omega = {rng.signedUnit() * armSpin, rng.signedUnit() * armSpin, rng.signedUnit() * armSpin};
+        } else if (i >= B_THIGH_L && i <= B_FOOT_R) {
+            b.omega = {rng.signedUnit() * bodySpin * 0.5f, rng.signedUnit() * bodySpin * 0.5f, rng.signedUnit() * bodySpin * 0.3f};
+        }
+    }
+    if (rig.archetype == ARCH_SPIN && !hybridAngVel) {
+        float spinSign = (rig.hitZone == HIT_ARM_A) ? -1.f
+                       : (rig.hitZone == HIT_ARM_B) ?  1.f
+                       : (rig.asymmetry >= 0.f ? 1.f : -1.f);
+        rig.bodies[B_THORAX].omega.y  = clampf(rig.bodies[B_THORAX].omega.y  + spinSign * 2.6f, -12.f, 12.f);
+        rig.bodies[B_ABDOMEN].omega.y = clampf(rig.bodies[B_ABDOMEN].omega.y + spinSign * 1.8f, -12.f, 12.f);
+        rig.bodies[B_PELVIS].omega.y  = clampf(rig.bodies[B_PELVIS].omega.y  + spinSign * 0.9f, -12.f, 12.f);
+    }
+    return true;
+}
+
+inline void applyHitSlotToRig(Rig& rig, const RbConfig& cfg, int nativePtIndex,
+                              Vec3 accel, float durationSec) {
+    if (!finiteVec(accel) || !(durationSec >= 0.f && durationSec <= 2.f)) return;
+    int bid = nativePointToBody(nativePtIndex);
+    RigidBody& b = rig.bodies[bid];
+
+    bool isBlast = (rig.hitZone == HIT_BLAST) || (lenSq(accel) > 180.f * 180.f);
+    float effDur = isBlast ? fminf(durationSec, 0.14f) : fminf(durationSec, 0.085f);
+    if (effDur < 0.02f) effDur = 0.02f;
+
+    float scale = clampf(cfg.hitForcePercent * 0.01f, 0.2f, 1.2f);
+    Vec3 cleanAcc = accel;
+    if (isBlast) {
+        cleanAcc.x *= (0.4f + 0.5f * scale);
+        cleanAcc.z *= (0.4f + 0.5f * scale);
+        if (cleanAcc.y > 0.f) cleanAcc.y *= 0.35f;
+    } else {
+        Vec3 h = limitVec({cleanAcc.x * scale, 0.f, cleanAcc.z * scale}, 55.f);
+        cleanAcc.x = h.x;
+        cleanAcc.z = h.z;
+        cleanAcc.y = (cleanAcc.y > 0.f) ? cleanAcc.y * 0.04f : cleanAcc.y * 0.65f;
+    }
+
+    // Apply physical impulse J = dv * m across target body + mild core coupling (torques the spine/limb naturally).
+    Vec3 dv = limitVec(cleanAcc * effDur, isBlast ? 7.5f : 5.2f);
+    b.v = limitVec(b.v + dv, 12.f);
+    if (!isBlast && (bid == B_THORAX || bid == B_ABDOMEN || bid == B_PELVIS)) {
+        const int coreNeighbors[3] = {B_PELVIS, B_ABDOMEN, B_THORAX};
+        for (int k = 0; k < 3; ++k) {
+            int nb = coreNeighbors[k];
+            if (nb != bid) rig.bodies[nb].v = limitVec(rig.bodies[nb].v + dv * 0.40f, 12.f);
+        }
+    }
+
+    if (lenSq(rig.hitDir) < 1.e-4f && lenSq(cleanAcc) > 1.e-4f) {
+        rig.hitDir = normalizeSafe(cleanAcc, {0.f, 0.f, 1.f});
+    }
+
+    // Apply realistic off-center rotational torque for shoulder/torso/head hits so hit side whips back.
+    Vec3 impDir = normalizeSafe(dv, {0.f, 0.f, 1.f});
+    Vec3 lever = b.x - rig.bodies[B_PELVIS].x;
+    Vec3 spinAxis = cross(lever, impDir);
+    if (lenSq(spinAxis) > 1.e-5f) {
+        Vec3 addW = limitVec(normalizeSafe(spinAxis, {0.f, 1.f, 0.f}) * (len(dv) * 1.4f), 6.f);
+        rig.bodies[B_THORAX].omega = limitVec(rig.bodies[B_THORAX].omega + addW, 14.f);
+        rig.bodies[B_ABDOMEN].omega = limitVec(rig.bodies[B_ABDOMEN].omega + addW * 0.6f, 14.f);
+    }
+    if (isBlast) {
+        for (int i = 0; i < NUM_BODIES; ++i) {
+            if (i == bid) continue;
+            rig.bodies[i].v = limitVec(rig.bodies[i].v + dv * 0.72f, 12.f);
+        }
+    }
+    if (rig.asleep) {
+        rig.lastWakeAge = rig.age;
+        rig.wokenFromSleep = true;
+        rig.stopped = true;
+        rig.accum = 0.f;
+    } else if (rig.wokenFromSleep && (rig.age - rig.lastWakeAge) > 1.0f) {
+        rig.lastWakeAge = rig.age;
+    }
+    rig.asleep = false;
+    rig.sleepAccum = 0.f;
+}
+
+} // namespace rb
