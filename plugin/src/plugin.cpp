@@ -799,10 +799,17 @@ static void __fastcall applying(void* c, void*, void* rootSeg, float scale) {
     if (cfg.mode == 3 && !InterlockedCompareExchange(&busy, 1, 0)) {
         RbSlot* s = findRbSlot(c);
         bool handled = validRbContext(c, s);
+        bool spawnBlood = false;
         if (handled) {
             handled = rb::writeGraphicSkeleton(c, s->rig, s->frames);
+            spawnBlood = handled && s->rig.asleep && !readAt<uint8_t>(c, 0x6740u) &&
+                         health(c).current <= 0 &&
+                         readAt<void*>(c, 4) && readAt<void*>(c, 0x6848u) &&
+                         readAt<void*>(c, 0x684cu) && readAt<void*>(c, 0x6874u) &&
+                         readAt<void*>(c, 0x6878u) && readAt<void*>(c, 0x687cu);
         }
         InterlockedExchange(&busy, 0);
+        if (spawnBlood) reinterpret_cast<rb::SpawnBloodPoolFn>(0x7b3c20)(c);
         if (handled) return;
     }
     reinterpret_cast<ApplyToModelFn>(0x7c5d10)(c, rootSeg, scale);
@@ -1108,7 +1115,7 @@ extern "C" __declspec(dllexport) void __cdecl InitializeASI() {
     if (f != INVALID_HANDLE_VALUE) CloseHandle(f);
 
     cfg.mode = setting(L"Mode", 0, 0, 3);
-    logLine("HD2 Ragdoll Overhaul 4.2.0 | mode=%d", cfg.mode);
+    logLine("HD2 Ragdoll Overhaul 4.2.1 | mode=%d", cfg.mode);
     if (!cfg.mode) { logLine("disabled"); return; }
     if (uintptr_t(GetModuleHandleW(nullptr)) != 0x400000 || !matchesClient(file)) {
         logLine("inactive: unsupported executable");

@@ -627,6 +627,7 @@ print('PASS hit-zone Euphoria divergence via real 0x74EC68 (head limp, torso clu
 from unicorn.x86_const import UC_X86_REG_EAX, UC_X86_REG_ECX
 actor_buf = 0x240000
 root_frame = 0x241000
+visual_obj = 0x241800
 frames_base = 0x242000
 parents_base = 0x246000
 vtable_addr = 0x247000
@@ -635,7 +636,9 @@ setpos_stub = 0x247300
 update_stub = 0x247320
 
 s.write(actor_buf, bytes(0x200))
+s.write(visual_obj, bytes(0x200))
 s.put(s.obj+0x00, 'I', actor_buf)
+s.put(s.obj+0x04, 'I', visual_obj)
 s.put(s.obj+0x08, 'I', root_frame)
 s.put(s.obj+0x6304, 'I', 0x200)
 s.put(s.obj+0x62b4, 'I', 16)
@@ -698,6 +701,7 @@ def reset_frames_23(root_y=0.0):
         s.put(fa+0xb0, '3f', *local_pos_saved[g])
 
 counters = {'setpos':0, 'update':0, 'sweep':0, 'thud':0, 'native_sim':0, 'native_interp':0, 'native_apply':0}
+blood_calls = []
 sweep_cfg = {'flags': (21 << 24) | 0x40, 'frame': 0, 'floor_y': 0.0}
 
 def matmul3(A, B):
@@ -802,6 +806,21 @@ def h_native_8(key):
         uc.reg_write(UC_X86_REG_EIP, s.word(sp))
     return _fn
 
+def h_rand(uc, a, size, user):
+    sp = uc.reg_read(UC_X86_REG_ESP)
+    uc.reg_write(UC_X86_REG_EAX, 0x4000)
+    uc.reg_write(UC_X86_REG_ESP, sp + 4)
+    uc.reg_write(UC_X86_REG_EIP, s.word(sp))
+
+def h_blood(uc, a, size, user):
+    sp = uc.reg_read(UC_X86_REG_ESP)
+    assert uc.reg_read(UC_X86_REG_ECX) == visual_obj
+    pos_ptr, norm_ptr, flag = s.get(sp + 4, 'III')
+    assert flag == 0
+    blood_calls.append((s.get(pos_ptr, '3f'), s.get(norm_ptr, '3f')))
+    uc.reg_write(UC_X86_REG_ESP, sp + 16)
+    uc.reg_write(UC_X86_REG_EIP, s.word(sp))
+
 rb_hooks = [
     s.u.hook_add(s.UC_HOOK_CODE, h_setpos, begin=setpos_stub, end=setpos_stub),
     s.u.hook_add(s.UC_HOOK_CODE, h_update, begin=update_stub, end=update_stub),
@@ -811,6 +830,8 @@ rb_hooks = [
     s.u.hook_add(s.UC_HOOK_CODE, h_native_sim, begin=0x7c7c40, end=0x7c7c40),
     s.u.hook_add(s.UC_HOOK_CODE, h_native_8('native_interp'), begin=0x7ce0f0, end=0x7ce0f0),
     s.u.hook_add(s.UC_HOOK_CODE, h_native_8('native_apply'), begin=0x7c5d10, end=0x7c5d10),
+    s.u.hook_add(s.UC_HOOK_CODE, h_rand, begin=0x7e6393, end=0x7e6393),
+    s.u.hook_add(s.UC_HOOK_CODE, h_blood, begin=0x787570, end=0x787570),
     s.u.hook_add(s.UC_HOOK_CODE, hz_sim, begin=0x7b0d70, end=0x7b0d70),
 ]
 s.u.ctl_flush_tb()
@@ -820,6 +841,9 @@ s.put(config, '12I', 3, 40, 35, 12, 1800, 25, 333, 0, 100, 125, 65, 80)
 s.put(rb_config, '22I', 125, 12, 80, 100, 65, 40, 35, 65, 1800, 45, 550, 80, 650, 80, 75, 85, 300, 1, 1, 65, 1600, 85)
 s.put(s.obj+0x6844, 'I', 0)
 s.put(s.obj+0x6744, 'I', 0)
+s.put(s.obj+0x6740, 'B', 0)
+s.put(segs[0]+0x18c, 'f', 0.12)
+s.put(segs[1]+0x18c, 'f', 0.125)
 s.put(s.obj+0x6910, '3B', 0, 0, 0)
 s.put(s.obj+0x6914, 'i', -1)
 s.put(s.obj+0x63d0, '3f', 0.0, 0.0, 1.5)
@@ -863,6 +887,10 @@ assert s.get(actor_buf+0x30, '3f') == s.get(root_frame+0x70, '3f')
 px, py, pz = s.get(pts[0]+0x30, '3f')
 assert 0.05 <= py <= 0.28 and pz > 0.10
 assert s.get(s.obj+0x68d0, 'f')[0] == 0.0  # settled asleep!
+assert len(blood_calls) == 1 and s.read(s.obj + 0x6740, 1)[0] == 1
+bpos, bnorm = blood_calls[0]
+assert all(math.isfinite(v) for v in bpos + bnorm)
+assert -0.15 <= bpos[1] <= 0.35 and bnorm[1] > 0.90
 
 # Verify sleeping corpse wake on hit via 0x7b36c4!
 s.put(imp_buf, 'I', pts[2])
@@ -874,6 +902,13 @@ for frm in range(30):
     invoke(interp, 'If', s.word(s.obj+0x68b4), 0.5)
     invoke(apply_model, 'If', s.word(s.obj+0x68b4), 1.0)
 assert abs(s.get(pts[0]+0x30, '3f')[0] - px) > 0.01
+for frm in range(150):
+    invoke(interp, 'If', s.word(s.obj+0x68b4), 0.5)
+    invoke(apply_model, 'If', s.word(s.obj+0x68b4), 1.0)
+    if s.get(s.obj+0x68d0, 'f')[0] == 0.0:
+        break
+assert len(blood_calls) == 1
+print('PASS Mode=3 native blood pool spawn via real 0x7B3C20 on settle (synced torso normal, c+0x6740=1, no duplicate on wake)')
 
 # Verify static geometry hit + self-mount skip regression (HD2_SabreSquadron.RPT second-kill crash)
 static_bsp = 0x248000

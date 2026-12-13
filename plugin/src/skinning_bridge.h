@@ -27,6 +27,7 @@ using SceneSweepFn   = NativeSweepHit* (__thiscall *)(
     void* collider, const Vec4* start, const Vec4* delta, float radius,
     Vec4* outSafePos, Vec4* outNormal, uint32_t incFlags, uint32_t excFlags);
 using ImpactSoundFn  = void (__thiscall *)(void* c, void* rootPt, uint8_t kind);
+using SpawnBloodPoolFn = void (__thiscall *)(void* c);
 
 inline void refreshFrameIfDirty(void* frame) {
     if (!frame) return;
@@ -174,6 +175,16 @@ inline void syncNativeLandmarks(void* c, const Rig& rig) {
         writeMem(p, 0x70u, Vec4{0.f, 0.f, 0.f, 0.f});
         float qKeep = rig.asleep ? 0.f : 1.f;
         writeMem(p, 0x24u, qKeep);
+        if (i < 3) {
+            const ProbeState& pr = rig.probes[i];
+            if (pr.inContact && finiteVec(pr.normal) && lenSq(pr.normal) > 0.25f) {
+                Vec3 n = normalizeSafe(pr.normal, {0.f, 1.f, 0.f});
+                writeMem(p, 0x120u, Vec4{n.x, n.y, n.z, 0.f});
+                writeMem(p, 0x158u, uint8_t(1u));
+            } else {
+                writeMem(p, 0x158u, uint8_t(0u));
+            }
+        }
     }
 
     static const uint8_t segToBody[11] = {

@@ -1,8 +1,8 @@
-# HD2 Ragdoll Overhaul · 4.2.0 ("Uniform-Calibrated Self-Collision + Code Review")
+# HD2 Ragdoll Overhaul · 4.2.1 ("Uniform-Calibrated Self-Collision + Blood Pool Hotfix")
 
 Plugin ASI 32 bits pour **Hidden & Dangerous 2 · Sabre Squadron**, client GOG *Courage Under Fire*. Destiné au solo (retirer avant le multijoueur).
 
-La version 4.2.0 conserve le pipeline **100 % ragdoll immédiat dès la mort (`Mode=3`, `HybridPercent=0`)** et apporte une revue complète du code et de l’auto-collision :
+La version 4.2.1 conserve le pipeline **100 % ragdoll immédiat dès la mort (`Mode=3`, `HybridPercent=0`)** et corrige la mare de sang sous les cadavres immobilisés (`0x7B3C20` appelé à l'endormissement avec synchronisation des normales/contacts `P[0..2]`), tout en conservant les améliorations 4.2.0 :
 
 - **Auto-collision calibrée sur l’épaisseur réelle des uniformes (104 paires)** — Séparation stricte entre les rayons d’auto-collision `selfRadius` (mesurés sur les maillages `.4ds` en uniforme/manteau : torse `0,146 m`, abdomen/bassin `0,138 m`, cou `0,072 m`, bras `0,062 m`, avant-bras `0,052 m`, mains `0,042 m`, cuisses `0,088 m`, tibias `0,070 m`, bottes `0,050 m`) et les 24 sondes de collision sol/murs inchangées (zéro lévitation au sol), suppression de la réduction `0,82×`, raideur d’auto-collision resserrée (`alphaTilde = 3.0e-5 / h^2`), ajout de 26 paires manquantes (cou/col, bassin/abdomen vs haut du bras, mains vs biceps et pieds) et frottement statique tissu-sur-tissu.
 - **Zéro sursaut initial (`selfSlack`)** — Relâchement progressif des chevauchements initiaux de pose (ex. mains saisissant un fusil à `t = 0`).
@@ -54,4 +54,4 @@ Fermer le jeu. Depuis le dossier `plugin` :
 ## Vérification hors jeu
 
 Compilation et suite complète : `bash build.sh && bash test.sh` ([resultats.txt](tests/resultats.txt)).
-Vérifier dans `scripts/HD2.RagdollOverhaul.log` les lignes `HD2 Ragdoll Overhaul 4.2.0 | mode=3`, `SHA256 OK`, `ready: 9 calls`, puis `solver=xpbd17` (`mode=4`).
+Vérifier dans `scripts/HD2.RagdollOverhaul.log` les lignes `HD2 Ragdoll Overhaul 4.2.1 | mode=3`, `SHA256 OK`, `ready: 9 calls`, puis `solver=xpbd17` (`mode=4`).
