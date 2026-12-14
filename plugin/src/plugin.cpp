@@ -676,6 +676,22 @@ using InterpPoseFn = void (__thiscall *)(void*, void*, float);
 using ApplyToModelFn = void (__thiscall *)(void*, void*, float);
 using Duration = int (__stdcall *)(void*);
 
+// Only the read path calls this site. Leave the stream and writer untouched.
+using ReadPoints = void (__thiscall *)(void*, void*, void*);
+static void __fastcall loadedPoints(void* c, void*, void* stream, void* root) {
+    reinterpret_cast<ReadPoints>(0x7c4f40)(c,stream,root);
+    if (cfg.mode!=3 || !c || InterlockedCompareExchange(&busy,1,0)) return;
+    // A reloaded controller may reuse every address of a previous rig.
+    eraseRbSlot(c);
+    clearHybrid(c);
+    for (auto& f:falls) if (f.owner==c) f.owner=nullptr;
+    for (auto& h:pendingHits) if (h.owner==c) h.owner=nullptr;
+    for (auto& h:pendingHybridRb) if (h.owner==c) {h.owner=nullptr; h.active=false;}
+    bool fixed=root && readAt<void*>(c,0x68b8)==root && rb::rebuildNativePose(c,true);
+    InterlockedExchange(&busy,0);
+    if (fixed && cfg.trace) logLine("load: XPBD pose converted to native segments");
+}
+
 static void __fastcall activated(void* c, void*, void* root, void* pos, uint32_t reset) {
     reinterpret_cast<Activate>(activateAddress)(c, root, pos, reset);
     if (!InterlockedCompareExchange(&busy, 1, 0)) {
@@ -1045,6 +1061,7 @@ struct CallSite {
     DWORD protection;
 };
 static CallSite sites[] = {
+    {0x7a18d9, 0x7c4f40, reinterpret_cast<uintptr_t>(loadedPoints), 0},
     {0x7b2f58, activateAddress, reinterpret_cast<uintptr_t>(activated), 0},
     {0x7b36c4, activateAddress, reinterpret_cast<uintptr_t>(wokeCorpse), 0},
     {0x7b89dc, activateAddress, reinterpret_cast<uintptr_t>(wokeCorpse), 0},
@@ -1115,7 +1132,7 @@ extern "C" __declspec(dllexport) void __cdecl InitializeASI() {
     if (f != INVALID_HANDLE_VALUE) CloseHandle(f);
 
     cfg.mode = setting(L"Mode", 0, 0, 3);
-    logLine("HD2 Ragdoll Overhaul 4.2.1 | mode=%d", cfg.mode);
+    logLine("HD2 Ragdoll Overhaul 4.2.2 | mode=%d", cfg.mode);
     if (!cfg.mode) { logLine("disabled"); return; }
     if (uintptr_t(GetModuleHandleW(nullptr)) != 0x400000 || !matchesClient(file)) {
         logLine("inactive: unsupported executable");
@@ -1167,7 +1184,7 @@ extern "C" __declspec(dllexport) void __cdecl InitializeASI() {
     logLine("SHA256 OK | body=%d arms=%d rebound=%d delay_ms=%d hand_drag=%d seed=%d trace=%d inertia=%d grav=%d hit=%d fric=%d",
             cfg.body, cfg.arms, cfg.rebound, cfg.restMs, cfg.handDrag, cfg.seed, cfg.trace,
             cfg.inertia, cfg.gravity, cfg.hitForce, cfg.groundFriction);
-    logLine("%s", install() ? "ready: 9 calls" : "inactive: installation cancelled");
+    logLine("%s", install() ? "ready: 10 calls" : "inactive: installation cancelled");
 }
 
 BOOL WINAPI DllMain(HINSTANCE h, DWORD reason, LPVOID) {

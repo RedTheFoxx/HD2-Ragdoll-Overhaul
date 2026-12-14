@@ -145,6 +145,74 @@ inline bool writeGraphicSkeleton(void* c, const Rig& rig, void* const frames[NUM
     return true;
 }
 
+// The game reconstructs each bone as bind * segmentWorld (0x7c5e20).
+// XPBD rotations are already bone-world rotations. Undo the primary bind
+// once, then rebuild the local snapshots used by 0x7ce0f0.
+inline bool rebuildNativePose(void* c, bool loading) {
+    constexpr int primary[] = {22,8,6,17,19,16,18,10,2,11,3};
+    constexpr int parent[] = {-1,0,1,1,3,1,5,0,7,0,9};
+    constexpr int start[] = {0,1,2,4,5,7,8,10,11,13,14};
+    void* segments[11];
+    Vec3 pts[16];
+    Mat3 world[11];
+    for (unsigned i=0; i<16; ++i) {
+        void* p=readMem<void*>(c,0x6874+4*i);
+        if (!p) return false;
+        pts[i]=readMem<Vec3>(p,0x30);
+        if (!finiteVec(pts[i]) || !(lenSq(pts[i]-pts[0])<16.f)) return false;
+    }
+    auto rotation=[](Mat3 m) {
+        return fabsf(lenSq(m.r0)-1.f)<.03f && fabsf(lenSq(m.r1)-1.f)<.03f &&
+               fabsf(lenSq(m.r2)-1.f)<.03f && dot(cross(m.r0,m.r1),m.r2)>.98f;
+    };
+    for (unsigned i=0; i<11; ++i) {
+        void* seg=segments[i]=readMem<void*>(c,0x6848+4*i);
+        if (!seg || readMem<void*>(seg,4)!=(i ? segments[parent[i]] : nullptr)) return false;
+        int n=readMem<int>(seg,0x1a4);
+        void* ids=readMem<void*>(seg,0x1a8);
+        void* binds=readMem<void*>(seg,0x1ac);
+        if (!ids || !binds || n<1 || n>5) return false;
+        int j=0;
+        while (j<n && readMem<int>(ids,4*j)!=primary[i]) ++j;
+        if (j==n) return false;
+        Mat3 bind=readMat3At(binds,64*j), bone=readMat3At(seg,0x60);
+        if (!rotation(bind) || !rotation(bone)) return false;
+        world[i]=orthonormalizeMat3(mat3Mul(mat3Transpose(bind),bone));
+        if (loading && i>=3) {
+            // Require all eight limbs to match the old XPBD convention.
+            // A native or previously converted pose must never be rotated twice.
+            Vec3 delta=pts[start[i]+1]-pts[start[i]];
+            if (lenSq(delta)<.0025f) return false;
+            Vec3 dir=normalizeSafe(delta,{});
+            if (fabsf(dot(dir,bone.r2))>.35f || dot(dir,world[i].r2)<.94f) return false;
+        }
+    }
+    // Commit only after validating the whole skeleton.
+    for (unsigned i=0; i<11; ++i) {
+        void* seg=segments[i];
+        Vec3 origin=pts[start[i]];
+        Mat3 local=world[i];
+        Vec3 pos=origin;
+        if (i) {
+            Mat3 p=world[parent[i]];
+            Vec3 d=origin-pts[start[parent[i]]];
+            local=mat3Mul(world[i],mat3Transpose(p));
+            pos={dot(d,p.r0),dot(d,p.r1),dot(d,p.r2)};
+        }
+        writeMat3RowsKeepTrans(seg,0x60,world[i]);
+        writeMem(seg,0x90,Vec4{origin.x,origin.y,origin.z,1.f});
+        Quat q=quatFromMat3(local);
+        // In-memory LS3DF S_quat uses inverse rotation x,y,z,w (the file layout differs).
+        for (unsigned k=0;k<3;++k) {
+            unsigned off=k==0 ? 0x20 : (k==1 ? 0xb0 : 0xf0);
+            writeMat3RowsKeepTrans(seg,off,local);
+            writeMem(seg,off+0x30,Vec4{pos.x,pos.y,pos.z,1.f});
+            writeMem(seg,k==0 ? 0xa0 : (k==1 ? 0x130 : 0x140),Vec4{-q.x,-q.y,-q.z,q.w});
+        }
+    }
+    return true;
+}
+
 inline void syncNativeLandmarks(void* c, const Rig& rig) {
     if (!c) return;
     Vec3 pts[16]{};
@@ -204,6 +272,7 @@ inline void syncNativeLandmarks(void* c, const Rig& rig) {
         writeMem(seg, 0x80u, Vec4{m.r2.x, m.r2.y, m.r2.z, 0.f});
         writeMem(seg, 0x90u, Vec4{prox.x, prox.y, prox.z, 1.f});
     }
+    rebuildNativePose(c,false);
 }
 
 inline WorldHit nativeWorldSweep(void* ctx, Vec3 start, Vec3 delta, float radius, bool checkWater) {

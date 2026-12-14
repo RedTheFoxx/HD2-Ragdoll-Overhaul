@@ -47,13 +47,13 @@ def features(hybrid=0,handoff=32,carry=85,resistance=0,grip=0,reaction=0,
 features()  # Isolate initial variation for base regression checks.
 activate,integrate,animate,select_call=0x7b2f58,0x7c7d93,0x7a7ac7,0x74ec68
 wake_shot,wake_blast,sim100,interp,apply_model=0x7b36c4,0x7b89dc,0x7a7c33,0x7a7ce9,0x7a7d2d
-for addr,original in ((activate,0x7c6560),(wake_shot,0x7c6560),(wake_blast,0x7c6560),
+for addr,original in ((0x7a18d9,0x7c4f40),(activate,0x7c6560),(wake_shot,0x7c6560),(wake_blast,0x7c6560),
                       (integrate,0x7c7e50),(sim100,0x7c7c40),(interp,0x7ce0f0),
                       (apply_model,0x7c5d10),(animate,0x7b40e0),(select_call,0x7b0d70)):
     hook=s.word(locate(addr,original)+8)
     assert s.read(addr,1)==b'\xe8' and addr+5+s.word(addr+1)==original
     s.put(addr+1,'I',hook-addr-5)
-print('PASS PE32 headers, clean DLL imports, and all 9 CallSite preflight checks')
+print('PASS PE32 headers, clean DLL imports, and all 10 CallSite preflight checks')
 
 def invoke(addr,fmt,*args):
     # Execute the patched CALL itself, break on return, verify callee cleanup.
@@ -858,6 +858,12 @@ s.put(imp_buf, 'I', pts[2])
 s.put(imp_buf+0x10, '3f', 25.0, 30.0, 40.0)
 s.put(imp_buf+0x20, 'ff', 0.25, 0.25)
 
+# Synthetic non-identity bone binds exercise the save-compatible live pose.
+for i,b in enumerate((22,8,6,17,19,16,18,10,2,11,3)):
+    buf=0x2d0000+i*0x100
+    s.put(segs[i]+0x1a4,'III',1,buf,buf+16)
+    s.put(buf,'I',b)
+    s.put(buf+16,'16f',1,0,0,0, 0,0,1,0, 0,-1,0,0, 0,0,0,1)
 ran_frames = 0
 for frm in range(420):
     if frm % 6 == 0:
@@ -873,6 +879,11 @@ assert counters['sweep'] > 100 and counters['thud'] >= 1
 assert counters['setpos'] == ran_frames and counters['update'] >= 23 * ran_frames
 assert s.word(imp_buf) == 0  # hit slot consumed cleanly
 
+for i,pt in enumerate((0,1,2,4,5,7,8,10,11,13,14)):
+    assert s.get(segs[i]+0x90,'3f') == s.get(pts[pt]+0x30,'3f')
+    assert s.read(segs[i]+0x20,64)==s.read(segs[i]+0xb0,64)==s.read(segs[i]+0xf0,64)
+    assert s.read(segs[i]+0xa0,16)==s.read(segs[i]+0x130,16)==s.read(segs[i]+0x140,16)
+print('PASS live XPBD native segment origins and interpolation caches')
 # Verify all 23 graphic frames have orthonormal localMat, untouched localPos, and proper flags
 for g in range(23):
     fa = frame_ptrs[g]
@@ -1023,4 +1034,4 @@ s.put(s.obj + 0x6744, 'I', 0)
 for hk in pure_hooks:
     s.u.hook_del(hk)
 print('PASS Mode=3 pure immediate ragdoll enforcement (strips base death clips at 0x74EC68 & 0x7A7AC7, preserves vehicle mode=2)')
-print('PASS Mode=3 end-to-end Unicorn x86: 9 hooks, 17-RB XPBD, 23-bone FK/root sync, 0x718900 sweep, wake-on-shot & fallback!')
+print('PASS Mode=3 end-to-end Unicorn x86: 10 hooks, 17-RB XPBD, 23-bone FK/root sync, 0x718900 sweep, wake-on-shot & fallback!')

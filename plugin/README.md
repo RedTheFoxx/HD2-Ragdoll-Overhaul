@@ -1,4 +1,10 @@
-# HD2 Ragdoll Overhaul · 4.2.1 ("Uniform-Calibrated Self-Collision + Blood Pool Hotfix")
+# HD2 Ragdoll Overhaul · 4.2.2
+
+En mode 3, les rotations des os sont converties dans les repères des segments natifs. Les poses locales et les deux états d’interpolation sont synchronisés. Au chargement, le plugin reconnaît les anciennes poses XPBD par les axes des huit segments des membres et les corrige en mémoire. Les poses incomplètes ou ambiguës restent sous le contrôle du jeu. Le format de sauvegarde et le code d’écriture du jeu sont inchangés.
+
+Pour mettre à jour la version 4.2.1, remplacer uniquement scripts/HD2.RagdollOverhaul.asi et conserver le fichier INI. Le journal indique « load: XPBD pose converted to native segments » pour chaque pose convertie si la trace est active.
+
+Le test facultatif tests/reload.py reçoit en argument une copie d’une sauvegarde rapide contenant des poses XPBD 4.2.1, puis éventuellement le chemin du client GOG. Il émule la lecture, la reconstruction et un cycle d’écriture et de lecture des squelettes en mémoire, sans écrire de sauvegarde.
 
 Plugin ASI 32 bits pour **Hidden & Dangerous 2 · Sabre Squadron**, client GOG *Courage Under Fire*. Destiné au solo (retirer avant le multijoueur).
 
@@ -54,4 +60,4 @@ Fermer le jeu. Depuis le dossier `plugin` :
 ## Vérification hors jeu
 
 Compilation et suite complète : `bash build.sh && bash test.sh` ([resultats.txt](tests/resultats.txt)).
-Vérifier dans `scripts/HD2.RagdollOverhaul.log` les lignes `HD2 Ragdoll Overhaul 4.2.1 | mode=3`, `SHA256 OK`, `ready: 9 calls`, puis `solver=xpbd17` (`mode=4`).
+Vérifier dans `scripts/HD2.RagdollOverhaul.log` les lignes `HD2 Ragdoll Overhaul 4.2.2 | mode=3`, `SHA256 OK`, `ready: 10 calls`, puis `solver=xpbd17` (`mode=4`).

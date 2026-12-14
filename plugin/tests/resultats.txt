@@ -1,4 +1,4 @@
-PASS PE32 headers, clean DLL imports, and all 9 CallSite preflight checks
+PASS PE32 headers, clean DLL imports, and all 10 CallSite preflight checks
 PASS observation and neutral profile, including stack cleanup
 PASS 4 surface codes, both directions, rest timer
 PASS special contexts and animation bypass
@@ -17,16 +17,17 @@ PASS 0x74EC68 combat hybrid arming, 0x7A7AC7 handoff, vehicle bypass, and motion
 PASS hit impulse sanitization strips +Y bullet lift via real 0x7CDB90 without breaking blasts
 PASS heavy gravity -16.65, torso core mass, 15% dead-thud rebound, and ground friction
 PASS hit-zone Euphoria divergence via real 0x74EC68 (head limp, torso clutch/brace/flail, leg buckle)
+PASS live XPBD native segment origins and interpolation caches
 PASS Mode=3 native blood pool spawn via real 0x7B3C20 on settle (synced torso normal, c+0x6740=1, no duplicate on wake)
 PASS static hit (flags=0x22000005) with c+0x6304&0x10 does not dereference BSP ptr; dynamic mount skip honors 0x40
 PASS Mode=3 pure immediate ragdoll enforcement (strips base death clips at 0x74EC68 & 0x7A7AC7, preserves vehicle mode=2)
-PASS Mode=3 end-to-end Unicorn x86: 9 hooks, 17-RB XPBD, 23-bone FK/root sync, 0x718900 sweep, wake-on-shot & fallback!
+PASS Mode=3 end-to-end Unicorn x86: 10 hooks, 17-RB XPBD, 23-bone FK/root sync, 0x718900 sweep, wake-on-shot & fallback!
 PASS 192000 synthetic frames, Euphoria hit-zones, elbow torque, joint limits, grips
 PASS math3d: 1000 quaternion/matrix/swing-twist round-trips & closest-segment
 PASS zero-pop t=0 23-bone hierarchical FK across standing/yawed/crouched/prone poses
 PASS multi-environment XPBD (flat ground, 35deg slope, stairs, water, wall/ledge grip)
 PASS self-collision, headshot vs torso stumble-step divergence, & 32/32 distinct poses
-PASS wake-on-shot, chaos fuzz (200000 iterations), & CPU bench: 0.1914 ms/corpse/frame
+PASS wake-on-shot, chaos fuzz (200000 iterations), & CPU bench: 0.1947 ms/corpse/frame
 PASS anatomical na01.4ds mesh integrity (ankles, knees, elbows, spine across 4 poses)
 PASS pure procedural fall choreographies (DROP, fwd/bwd STAGGER, KNEE, SPIN, FOLD)
 PASS uniform self-collision clearance (max pen 10.8 mm < 18.0 mm), t=0 zero-pop, & zero hover
