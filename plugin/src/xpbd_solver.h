@@ -13,6 +13,7 @@ struct WorldHit {
 
 using WorldSweepFn = WorldHit (*)(void* ctx, Vec3 start, Vec3 delta, float radius, bool checkWater);
 
+#include "obstacles.h"
 #include "procedural_fall.h"
 
 inline float materialBounceFactor(uint8_t code) {
@@ -463,6 +464,9 @@ inline void stepRigidBodySubstep(Rig& rig, const RbConfig& cfg, float h, int hp,
         }
     }
 
+    if (rig.opening.guided) guideFreeJoints(rig);
+    if (rig.opening.guided || rig.reacted || rig.opening.blocked) yieldToContacts(rig);
+
     // 5. XPBD Gauss-Seidel constraint solver (8 iterations at h=8.33ms + final joint closure)
     constexpr int SOLVER_ITERS = 8;
     for (int iter = 0; iter < SOLVER_ITERS; ++iter) {
@@ -679,7 +683,7 @@ inline void advanceRigFrame(Rig& rig, const RbConfig& cfg, float dtSec, int hp, 
     while (rig.accum >= H_SUB && steps < 6 && !rig.asleep) {
         bool doCol = (rig.colCounter == 0) || ((rig.colCounter % unsigned(colPeriod)) == 0);
         if (!animateOpening(rig,cfg,H_SUB,sweep,ctx)) {
-            stepRigidBodySubstep(rig, cfg, H_SUB, hp, maxHp, doCol, sweep, ctx);
+            stepRigidBodySubstep(rig, cfg, H_SUB, hp, maxHp, doCol || rig.opening.guided || rig.reacted, sweep, ctx);
             ++rig.colCounter;
         }
         rig.accum -= H_SUB;

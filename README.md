@@ -1,13 +1,14 @@
-# HD2 Ragdoll Overhaul (v4.3.0)
+# HD2 Ragdoll Overhaul (v4.4.0)
 
 32-bit C++ ASI plugin and reverse-engineering documentation for **Hidden & Dangerous 2: Sabre Squadron** (GOG *Courage Under Fire* client, `HD2_SabreSquadron.exe`), replacing the native 100 ms / 16-particle ragdoll pipeline with a continuous 120 Hz **17-rigid-body XPBD solver**, procedural **Euphoria-style biomechanical fall choreographies**, and `.4ds`-calibrated uniform self-collision.
 
 > Intended for single-player use only — remove the ASI plugin before launching multiplayer.
 
-## Key Features (v4.3.0)
+## Key Features (v4.4.0)
 
 - **Saved ragdoll poses** — Mode 3 converts bone rotations into native segment coordinates and synchronizes interpolation snapshots. When loading older saves, it corrects recognized XPBD poses in memory. The save format and game writer remain unchanged.
 
+- **Obstacle response**. Contact frees a blocked limb while the other joints continue to track their procedural targets. Core impacts and lost footing end the opening. Ground motors yield to obstructions. Nearby sleeping XPBD bodies provide stationary support until the game releases them.
 - **Procedural falls (Mode 3)**. Eligible characters start from their current pose. ProceduralPercent selects a short direction-dependent animation before XPBD takes over. The remaining falls use immediate physics. Vehicle handling stays with the game. Mode 3 ignores HybridPercent.
 - **Ground motion (ReactionMode 3)**. Supported bodies may roll, kick, curl, twitch, flex, extend or stay still. The motions fade out and do not replay on wake.
 - **17-Body / 16-Joint 6-DOF XPBD Solver**: Simulates pelvis, abdomen, thorax, neck, head, arms, forearms, hands, thighs, shins, and feet (~84 kg anatomical mass distribution and principal inertia tensors) at fixed `120 Hz` substeps with quaternion interpolation and native `I3D_frame` 23-bone hierarchical skinning (`S_matrix`, no `t=0` pop).
@@ -23,13 +24,16 @@
 │   │   ├── math3d.h
 │   │   ├── rigid_skeleton.h
 │   │   ├── euphoria.h
+│   │   ├── procedural_fall.h
+│   │   ├── ground_motion.h
+│   │   ├── obstacles.h
 │   │   ├── xpbd_solver.h
 │   │   ├── skinning_bridge.h
 │   │   ├── motion.h      # Legacy Verlet v3 modifier
 │   │   ├── dynamics.h    # Legacy Euphoria forces
-│   │   └── plugin.cpp    # Detours, INI loader, 10 callsite hooks
+│   │   └── plugin.cpp    # Detours, INI loader, 13 callsite hooks
 │   ├── config/           # Default HD2.RagdollOverhaul.ini
-│   ├── tests/            # Unicorn x86 emulation + C++ numerical/collision suites (33/33 PASS)
+│   ├── tests/            # Unicorn x86 emulation + C++ numerical/collision suites
 │   ├── build.sh          # Cross-compiles 32-bit Windows PE DLL/ASI via ziglang cc
 │   ├── test.sh           # Runs integration.py + stress.cpp + stress_rb.cpp
 │   ├── installer.sh      # Local GOG/Lutris install, upgrade, profile & uninstall helper
@@ -61,7 +65,7 @@ c++ -std=c++17 -Wall -Wextra -Werror -O2 plugin/tests/stress_rb.cpp -o /tmp/stre
    ```bash
    HD2_DIR="/path/to/Hidden and Dangerous 2" bash plugin/installer.sh install expressif
    ```
-2. Check `scripts/HD2.RagdollOverhaul.log` after running a mission for `HD2 Ragdoll Overhaul 4.3.0 | mode=3`, `SHA256 OK`, and `ready: 10 calls`.
+2. Check `scripts/HD2.RagdollOverhaul.log` after running a mission for `HD2 Ragdoll Overhaul 4.4.0 | mode=3`, `SHA256 OK`, and `ready: 13 calls`.
 
 ## License
 

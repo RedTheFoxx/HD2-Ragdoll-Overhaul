@@ -232,6 +232,9 @@ static_assert(NUM_SELF_COLLISION_PAIRS == 104);
 
 enum Gesture : uint8_t { STILL, ROLL, KICK, SPASM, FLEX, EXTEND, CURL };
 struct Opening {
+    unsigned blocked, supported;
+    bool guided;
+    Quat goal[NUM_BODIES];
     bool active;
     unsigned variant;
     float time, duration;

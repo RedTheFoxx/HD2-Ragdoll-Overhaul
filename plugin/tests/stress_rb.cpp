@@ -903,7 +903,88 @@ static void testProcedural() {
     puts("PASS procedural openings and ground motion");
 }
 
+static void testObstacles() {
+    RbConfig cfg=defaultRbCfg();
+    cfg.reactionMode=3;cfg.reactionMs=3900;cfg.reactionStrength=90;
+    Vec3 pos[NUM_BONES]{}; Quat rot[NUM_BONES]{};
+    buildCanonicalSkeleton(pos,rot);
+    auto make=[&](){
+        Rig r{};
+        assert(initRigFromGraphicBones(r,cfg,1,993,HIT_TORSO,{0,0,1},pos,rot,{0,0,1.3f}));
+        planFall(r,100);return r;
+    };
+    struct Scene {int kind; MockWorld world; NearbyBodies nearby;};
+    auto sweep=[](void* data,Vec3 start,Vec3 delta,float radius,bool water){
+        Scene& s=*static_cast<Scene*>(data);
+        auto hit=mockWorldSweep(&s.world,start,delta,radius,water);
+        Vec3 end=start+delta;
+        // Narrow post in front of left hand, chest-high rail, then a step down.
+        bool post=s.kind==1 && end.x<-.16f && end.y>.62f;
+        bool rail=s.kind==2 && end.y>1.14f && end.y<1.38f;
+        float z=post?.365f:.22f;
+        if((post||rail) && end.z+radius>z && delta.z>0)
+            return WorldHit{true,false,21,{end.x,end.y,z-radius},{0,0,-1}};
+        if(s.kind==3 && end.z>.095f) return WorldHit{false,false,0,end,{0,1,0}};
+        return s.nearby.sweep(hit,start,delta,radius);
+    };
+    for(int k=1;k<=3;k++) {
+        Rig r=make();
+        Scene s{k,{ENV_FLAT_GROUND,0},{}};
+        int guided=0;
+        for(int i=0;i<100;i++){
+            advanceRigFrame(r,cfg,1.f/120,0,100,sweep,&s);
+            checkRigSanity(r,.04f);
+            if(r.opening.guided && (r.opening.blocked&2) && !(r.opening.blocked&4)) {
+                assert(!r.joints[J_ELBOW_L].motorActive);
+                if(r.joints[J_ELBOW_R].motorActive) guided++;
+            }
+        }
+        printf("obstacle %d mask %u guided steps %d\n",k,r.opening.blocked,guided);
+        assert(!r.opening.active);
+        if(k==1) assert(guided>2);
+        else assert((r.opening.blocked&1) && r.opening.time<r.opening.duration);
+    }
+    Rig base=make(),moving=make();
+    base.opening.active=false; base.gesture=STILL;
+    MockWorld floor{ENV_FLAT_GROUND,0};
+    for(int i=0;i<550;i++) advanceRigFrame(base,cfg,1.f/60,0,100,mockWorldSweep,&floor);
+    assert(base.asleep);
+    Scene scene{0,floor,{}};
+    scene.nearby.add(moving,moving);
+    scene.nearby.add(base,moving);
+    assert(!scene.nearby.count);
+    scene.nearby.add(moving,base);
+    assert(scene.nearby.count==1);
+    auto center=base.bodies[B_THORAX].x;
+    auto hit=sweep(&scene,center+Vec3{0,1,0},{0,-1.5f,0},.06f,false);
+    assert(hit.hit && hit.safePos.y>center.y+.09f && hit.normal.y>.1f);
+    for(int i=0;i<560;i++){
+        advanceRigFrame(moving,cfg,1.f/60,0,100,sweep,&scene);
+        checkRigSanity(moving,.05f);
+    }
+    assert(moving.asleep && lenSq(center-base.bodies[B_THORAX].x)==0);
+    // Opposite motor directions at the same hand contact.
+    Rig r=make();
+    auto& j=r.joints[J_ELBOW_L];
+    auto& p=r.bodies[j.parent];
+    auto& b=r.bodies[j.child];
+    auto rel=quatMul(quatConj(quatMul(p.q,j.qParentRef)),quatMul(b.q,j.qChildRef));
+    Vec3 axis={1,0,0};
+    Vec3 lever=b.x-(p.x+quatRotate(p.q,j.rParent));
+    Vec3 n=normalizeSafe(cross(lever,axis),{0,1,0});
+    r.numContacts=1;
+    auto& c=r.contacts[0];c.bodyId=j.child;c.planePoint=b.x;c.normal=n;
+    for(float sign:{1.f,-1.f}){
+        auto localAxis=quatInvRotate(quatMul(p.q,j.qParentRef),axis);
+        setMotor(j,quatMul(quatFromRotVec(localAxis*sign),rel),80,50);
+        yieldToContacts(r);
+        assert(j.motorActive==(sign<0));
+    }
+    puts("PASS selective interruption, rail, lost support, sleeping capsule and separating motor");
+}
+
 int main() {
+    testObstacles();
     testProcedural();
     testMath3D();
     testZeroPopSkinning();

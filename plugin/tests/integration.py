@@ -47,13 +47,13 @@ def features(hybrid=0,handoff=32,carry=85,resistance=0,grip=0,reaction=0,
 features()  # Isolate initial variation for base regression checks.
 activate,integrate,animate,select_call=0x7b2f58,0x7c7d93,0x7a7ac7,0x74ec68
 wake_shot,wake_blast,sim100,interp,apply_model=0x7b36c4,0x7b89dc,0x7a7c33,0x7a7ce9,0x7a7d2d
-for addr,original in ((0x7a18d9,0x7c4f40),(activate,0x7c6560),(wake_shot,0x7c6560),(wake_blast,0x7c6560),
+for addr,original in ((0x79c079,0x7c5600),(0x79c507,0x7c5600),(0x7c1219,0x7c5600),(0x7a18d9,0x7c4f40),(activate,0x7c6560),(wake_shot,0x7c6560),(wake_blast,0x7c6560),
                       (integrate,0x7c7e50),(sim100,0x7c7c40),(interp,0x7ce0f0),
                       (apply_model,0x7c5d10),(animate,0x7b40e0),(select_call,0x7b0d70)):
     hook=s.word(locate(addr,original)+8)
     assert s.read(addr,1)==b'\xe8' and addr+5+s.word(addr+1)==original
     s.put(addr+1,'I',hook-addr-5)
-print('PASS PE32 headers, clean DLL imports, and all 10 CallSite preflight checks')
+print('PASS PE32 headers, clean DLL imports, and all 13 CallSite preflight checks')
 
 def invoke(addr,fmt,*args):
     # Execute the patched CALL itself, break on return, verify callee cleanup.
@@ -977,6 +977,29 @@ sweep_cfg['flags'] = (21 << 24) | 0x40
 sweep_cfg['frame'] = 0
 print('PASS static hit (flags=0x22000005) with c+0x6304&0x10 does not dereference BSP ptr; dynamic mount skip honors 0x40')
 
+# Exercise the release calls with a stub for the native memory allocator.
+released=[]
+def release_stub(uc,addr,size,user):
+    sp=uc.reg_read(UC_X86_REG_ESP)
+    released.append((uc.reg_read(s.UC_X86_REG_ECX),s.word(sp+4)))
+    uc.reg_write(UC_X86_REG_EIP,s.word(sp))
+    uc.reg_write(UC_X86_REG_ESP,sp+8)
+release_hook=s.u.hook_add(s.UC_HOOK_CODE,release_stub,begin=0x7c5600,end=0x7c5600)
+s.u.ctl_flush_tb()
+for site in (0x79c079,0x79c507,0x7c1219):
+    run_sweep_case(0x22000005,static_bsp,None,0.0,1)
+    n=counters['native_sim']
+    invoke(sim100,'I',100)
+    assert counters['native_sim']==n
+    invoke(site,'I',segs[0])
+    assert released[-1]==(s.obj,segs[0])
+    invoke(sim100,'I',100)
+    assert counters['native_sim']==n+1
+s.u.hook_del(release_hook)
+counters['native_sim']=0
+run_sweep_case(0x22000005,static_bsp,None,0.0,1)
+print('PASS all three release paths discard the old rig before address reuse')
+
 # Verify vehicle / reduced rig gracefully delegates to native HD2 functions
 s.put(s.obj+0x6844, 'I', 0x12345)
 invoke(sim100, 'I', 100)
@@ -1034,4 +1057,4 @@ s.put(s.obj + 0x6744, 'I', 0)
 for hk in pure_hooks:
     s.u.hook_del(hk)
 print('PASS Mode=3 native clip bypass (strips base death clips at 0x74EC68 & 0x7A7AC7, preserves vehicle mode=2)')
-print('PASS Mode=3 end-to-end Unicorn x86: 10 hooks, 17-RB XPBD, 23-bone FK/root sync, 0x718900 sweep, wake-on-shot & fallback!')
+print('PASS Mode=3 end-to-end Unicorn x86: 13 hooks, 17-RB XPBD, 23-bone FK/root sync, 0x718900 sweep, wake-on-shot & fallback!')

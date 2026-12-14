@@ -756,6 +756,28 @@ static void __fastcall simulating100ms(void* c, void*, int ms) {
     reinterpret_cast<SimulateBlock>(0x7c7c40)(c, ms);
 }
 
+// Remove sleeping collision shapes when the game's controller releases
+// its root tree, including on scene changes and controller reinitialization.
+static void __fastcall releasingTree(void* c,void*,void* root) {
+    if (cfg.mode==3 && !InterlockedCompareExchange(&busy,1,0)) {
+        auto slot=findRbSlot(c);
+        if(slot && slot->rootSeg==root) eraseRbSlot(c);
+        InterlockedExchange(&busy,0);
+    }
+    using Release=void (__thiscall *)(void*,void*);
+    reinterpret_cast<Release>(0x7c5600)(c,root);
+}
+
+struct SweepContext {
+    void* owner;
+    rb::NearbyBodies nearby;
+};
+static rb::WorldHit combinedSweep(void* ctx,rb::Vec3 start,rb::Vec3 delta,float radius,bool water) {
+    auto& scene=*static_cast<SweepContext*>(ctx);
+    auto hit=rb::nativeWorldSweep(scene.owner,start,delta,radius,water);
+    return scene.nearby.sweep(hit,start,delta,radius);
+}
+
 static void __fastcall interpolating(void* c, void*, void* rootSeg, float alpha) {
     if (cfg.mode == 3 && !InterlockedCompareExchange(&busy, 1, 0)) {
         RbSlot* s = findRbSlot(c);
@@ -768,8 +790,15 @@ static void __fastcall interpolating(void* c, void*, void* rootSeg, float alpha)
             int nActive = countActiveRbSlots();
 
             float prevAge = s->rig.age;
+            SweepContext scene{c,{}};
+            if(!s->rig.asleep) for(const auto& other:rbSlots)
+                if(other.owner) scene.nearby.add(s->rig,other.rig);
+            unsigned prior=s->rig.opening.blocked;
             rb::advanceRigFrame(s->rig, rbCfg, dtSec, hp.current, hp.maximum,
-                                rb::nativeWorldSweep, c, nActive);
+                                combinedSweep, &scene, nActive);
+            if(cfg.trace && prior!=s->rig.opening.blocked)
+                logLine("fall=%u blocked=%u guided=%u",s->rig.id,s->rig.opening.blocked,
+                        unsigned(s->rig.opening.guided));
 
             if (s->rig.pendingThud && !s->rig.thudPlayed) {
                 s->rig.pendingThud = false;
@@ -1069,6 +1098,9 @@ struct CallSite {
     DWORD protection;
 };
 static CallSite sites[] = {
+    {0x79c079, 0x7c5600, reinterpret_cast<uintptr_t>(releasingTree), 0},
+    {0x79c507, 0x7c5600, reinterpret_cast<uintptr_t>(releasingTree), 0},
+    {0x7c1219, 0x7c5600, reinterpret_cast<uintptr_t>(releasingTree), 0},
     {0x7a18d9, 0x7c4f40, reinterpret_cast<uintptr_t>(loadedPoints), 0},
     {0x7b2f58, activateAddress, reinterpret_cast<uintptr_t>(activated), 0},
     {0x7b36c4, activateAddress, reinterpret_cast<uintptr_t>(wokeCorpse), 0},
@@ -1140,7 +1172,7 @@ extern "C" __declspec(dllexport) void __cdecl InitializeASI() {
     if (f != INVALID_HANDLE_VALUE) CloseHandle(f);
 
     cfg.mode = setting(L"Mode", 0, 0, 3);
-    logLine("HD2 Ragdoll Overhaul 4.3.0 | mode=%d", cfg.mode);
+    logLine("HD2 Ragdoll Overhaul 4.4.0 | mode=%d", cfg.mode);
     if (!cfg.mode) { logLine("disabled"); return; }
     if (uintptr_t(GetModuleHandleW(nullptr)) != 0x400000 || !matchesClient(file)) {
         logLine("inactive: unsupported executable");
@@ -1194,7 +1226,7 @@ extern "C" __declspec(dllexport) void __cdecl InitializeASI() {
     logLine("SHA256 OK | body=%d arms=%d rebound=%d delay_ms=%d hand_drag=%d seed=%d trace=%d inertia=%d grav=%d hit=%d fric=%d",
             cfg.body, cfg.arms, cfg.rebound, cfg.restMs, cfg.handDrag, cfg.seed, cfg.trace,
             cfg.inertia, cfg.gravity, cfg.hitForce, cfg.groundFriction);
-    logLine("%s", install() ? "ready: 10 calls" : "inactive: installation cancelled");
+    logLine("%s", install() ? "ready: 13 calls" : "inactive: installation cancelled");
 }
 
 BOOL WINAPI DllMain(HINSTANCE h, DWORD reason, LPVOID) {

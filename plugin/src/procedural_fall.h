@@ -24,6 +24,7 @@ inline void planFall(Rig& r, int chance) {
 
 inline bool animateOpening(Rig& r,const RbConfig& cfg,float h,WorldSweepFn sweep,void* ctx) {
     auto& a=r.opening;
+    a.guided=false;
     if (!a.active) return false;
     if (r.wokenFromSleep || r.inWater) {a.active=false; return false;}
     float u=clampf((a.time+h)/a.duration,0,1);
@@ -78,21 +79,41 @@ inline bool animateOpening(Rig& r,const RbConfig& cfg,float h,WorldSweepFn sweep
     Vec3 drift=limitVec({a.v[0].x,0,a.v[0].z},1.6f);
     shift+=drift*(a.duration*u*(1.f-.65f*u));
     for(auto& p:x) p+=shift;
-    // Test the whole candidate before committing. A blocked pose hands off early.
-    if(sweep) for(auto& p:r.probes) {
-        int i=p.bodyId;
-        Vec3 end=x[i]+quatRotate(q[i],p.localOffset);
-        Vec3 delta=end-p.safePos;
-        if(lenSq(delta)<1.e-8f) continue;
-        WorldHit hit=sweep(ctx,p.safePos,delta,p.radius,p.checkWater);
-        // The toe probe can already overlap the floor in the source pose.
-        float initialY=a.x[i].y+quatRotate(a.q[i],p.localOffset).y;
-        bool planted=(i==B_FOOT_L || i==B_FOOT_R) && hit.normal.y>.65f &&
-                     end.y>=initialY-.002f && hit.safePos.y<=initialY+.105f;
-        if(hit.hit && (hit.water || (dot(delta,hit.normal)<-.00015f && !planted))) {
-            a.active=false;
-            return false;
+    // Once a limb hits, keep integrating dynamically, advancing only the
+    // target rotations of the unblocked chains. Never teleport back to FK.
+    if(!a.blocked && sweep) {
+        for(auto& p:r.probes) {
+            int i=p.bodyId;
+            Vec3 end=x[i]+quatRotate(q[i],p.localOffset);
+            Vec3 delta=end-p.safePos;
+            if(lenSq(delta)<1.e-8f) continue;
+            auto hit=sweep(ctx,p.safePos,delta,p.radius,p.checkWater);
+            if(!hit.hit) continue;
+            float initialY=a.x[i].y+quatRotate(a.q[i],p.localOffset).y;
+            bool planted=(i==B_FOOT_L || i==B_FOOT_R) && hit.normal.y>.65f &&
+                         end.y>=initialY-.002f && hit.safePos.y<=initialY+.105f;
+            if(!hit.water && (dot(delta,hit.normal)>=-.00015f || planted)) continue;
+            int chain=chainOf(i);
+            a.blocked|=1u<<chain;
+            if(hit.water || chain==0) {a.active=false;return false;}
+            p.inContact=true;
+            p.normal=hit.normal;
+            p.safePos=hit.safePos;
         }
+        // Check the load-bearing foot for a drop, including a descending stair.
+        int foot=lead?B_FOOT_L:B_FOOT_R;
+        int idx=lead?17:22;
+        Vec3 ankle=x[foot]+quatRotate(q[foot],r.probes[idx].localOffset);
+        auto floor=sweep(ctx,ankle+Vec3{0,.05f,0},{0,-.19f,0},.035f,true);
+        if(floor.hit && !floor.water && floor.normal.y>.55f) a.supported=1;
+        else if(a.supported || floor.water) {a.blocked|=1u; a.active=false;return false;}
+    }
+    if(a.blocked) {
+        for(int i=0;i<NUM_BODIES;i++) a.goal[i]=q[i];
+        a.time+=h;
+        a.active=u<1.f;
+        a.guided=true;
+        return false;
     }
     float carry=cfg.motionCarry*.01f;
     for(int i=0;i<NUM_BODIES;i++) {
@@ -106,4 +127,29 @@ inline bool animateOpening(Rig& r,const RbConfig& cfg,float h,WorldSweepFn sweep
     a.time+=h;
     a.active=u<1.f;
     return true;
+}
+
+// Contacts on the head, spine or pelvis end the opening entirely.
+// Hands can still use the short-lived grip constraint on walls or ledges.
+inline void guideFreeJoints(Rig& r) {
+    auto& a=r.opening;
+    if(r.inWater || r.wokenFromSleep) {a.active=a.guided=false;return;}
+    for(int k=0;k<r.numContacts;k++) {
+        const auto& c=r.contacts[k];
+        int i=c.bodyId;
+        if((i==B_FOOT_L || i==B_FOOT_R) && c.normal.y>.65f) continue;
+        a.blocked|=1u<<chainOf(i);
+    }
+    if(a.blocked&1u) {a.active=a.guided=false;return;}
+    float fade=smoothStep((a.duration-a.time)/.12f);
+    for(auto& j:r.joints) {
+        if(a.blocked&(1u<<chainOf(j.child))) {
+            j.motorActive=false;
+            continue;
+        }
+        if(r.grip.handBody && chainOf(j.child)==chainOf(r.grip.handBody)) continue;
+        Quat parent=quatMul(a.goal[j.parent],j.qParentRef);
+        Quat child=quatMul(a.goal[j.child],j.qChildRef);
+        setMotor(j,quatMul(quatConj(parent),child),88.f*fade,44.f*fade);
+    }
 }

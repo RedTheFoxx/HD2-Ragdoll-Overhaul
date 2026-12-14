@@ -1,4 +1,4 @@
-# HD2 Ragdoll Overhaul · 4.3.0
+# HD2 Ragdoll Overhaul · 4.4.0
 
 En mode 3, les rotations des os sont converties dans les repères des segments natifs. Les poses locales et les deux états d’interpolation sont synchronisés. Au chargement, le plugin reconnaît les anciennes poses XPBD par les axes des huit segments des membres et les corrige en mémoire. Les poses incomplètes ou ambiguës restent sous le contrôle du jeu. Le format de sauvegarde et le code d’écriture du jeu sont inchangés.
 
@@ -8,6 +8,14 @@ Le test facultatif tests/reload.py reçoit en argument une copie d’une sauvega
 
 Plugin ASI 32 bits pour **Hidden & Dangerous 2 · Sabre Squadron**, client GOG *Courage Under Fire*. Destiné au solo (retirer avant le multijoueur).
 
+## Réaction aux obstacles
+
+Sur un bras ou une jambe, le premier contact pendant l’ouverture confie le mouvement à la physique et conserve temporairement les cibles de rotation des membres libres. Un contact du tronc, du bassin ou de la tête, ou la perte de l’appui du pied porteur, met fin au guidage. La main peut prendre appui selon les réglages de saisie existants. Au sol, le solveur réduit les efforts qui poussent une articulation dans un obstacle et laisse le mouvement inverse libre.
+
+Les corps déjà immobilisés et encore suivis par le plugin servent d’appuis fixes à proximité. Les corps en mouvement ne se repoussent pas mutuellement. Les poses restaurées par le moteur sans simulation XPBD active ne sont pas ajoutées à cette liste. Le journal indique les groupes interrompus dans `blocked` (masque 1 tronc ou fin du guidage, 2 et 4 bras, 8 et 16 jambes). Le champ `guided` vaut 1 pendant le guidage partiel.
+
+Pour passer de la 4.3.0 à la 4.4.0, remplacer uniquement le fichier ASI. Aucun réglage supplémentaire.
+
 ## Chutes procédurales
 
 Le profil expressif utilise `Mode=3`. Pour 65 % des chutes éligibles, le plugin anime la pose courante pendant 0,16 à 0,52 s avant de transmettre les vitesses au solveur. Les autres passent directement en physique. Une pose trop basse, un nouvel impact ou un obstacle peuvent court-circuiter cette phase. Le plugin conserve le traitement du jeu pour les véhicules et les squelettes incompatibles.
@@ -16,7 +24,7 @@ Trois variantes de rythme combinent recul, contrebalancement et torsion. La dire
 
 Avec `ReactionMode=3`, le contact du tronc ou du bassin déclenche une réaction différée. Le journal indique le mouvement choisi dans le champ `ground`. Les valeurs de 0 à 6 correspondent à l’immobilité, au retournement, aux battements des jambes, aux spasmes, à la flexion, à l’extension et au repli. La flexion et l’extension sont des évocations visuelles stylisées. Les contraintes physiques peuvent limiter le mouvement. Les réactions s’atténuent et ne recommencent pas lors du réveil du corps.
 
-Dans le ZIP, copier les deux fichiers de scripts après avoir fermé le jeu et sauvegardé les anciens fichiers. Pour conserver un INI personnalisé, reporter les réglages ci-dessous. `ProceduralPercent=0` rétablit la chute immédiate.
+Pour une première installation, copier les deux fichiers de scripts après avoir fermé le jeu et sauvegardé les anciens fichiers. Pour conserver un INI personnalisé, reporter les réglages ci-dessous. `ProceduralPercent=0` rétablit la chute immédiate.
 
 - **Auto-collision calibrée sur l’épaisseur réelle des uniformes (104 paires)** — Séparation stricte entre les rayons d’auto-collision `selfRadius` (mesurés sur les maillages `.4ds` en uniforme/manteau : torse `0,146 m`, abdomen/bassin `0,138 m`, cou `0,072 m`, bras `0,062 m`, avant-bras `0,052 m`, mains `0,042 m`, cuisses `0,088 m`, tibias `0,070 m`, bottes `0,050 m`) et les 24 sondes de collision sol/murs inchangées (zéro lévitation au sol), suppression de la réduction `0,82×`, raideur d’auto-collision resserrée (`alphaTilde = 3.0e-5 / h^2`), ajout de 26 paires manquantes (cou/col, bassin/abdomen vs haut du bras, mains vs biceps et pieds) et frottement statique tissu-sur-tissu.
 - **Zéro sursaut initial (`selfSlack`)** — Relâchement progressif des chevauchements initiaux de pose (ex. mains saisissant un fusil à `t = 0`).
@@ -68,4 +76,4 @@ Fermer le jeu. Depuis le dossier `plugin` :
 ## Vérification hors jeu
 
 Compilation et suite complète : `bash build.sh && bash test.sh` ([resultats.txt](tests/resultats.txt)).
-Vérifier dans `scripts/HD2.RagdollOverhaul.log` les lignes `HD2 Ragdoll Overhaul 4.3.0 | mode=3`, `SHA256 OK`, `ready: 10 calls`, puis `solver=xpbd17` (`mode=4`).
+Vérifier dans `scripts/HD2.RagdollOverhaul.log` les lignes `HD2 Ragdoll Overhaul 4.4.0 | mode=3`, `SHA256 OK`, `ready: 13 calls`, puis `solver=xpbd17` (`mode=4`).
