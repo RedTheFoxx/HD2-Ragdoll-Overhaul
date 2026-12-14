@@ -100,9 +100,9 @@ struct RbConfig {
     int braceStrength;     // 0..100
     int footPlantMs;       // 0..600
     int selfCollision;     // 0..1
-    int reactionMode;      // 0..2
+    int reactionMode;      // 0..3
     int reactionStrength;  // 0..100
-    int reactionMs;        // 350..3800
+    int reactionMs;        // 350..5500
     int motionCarry;       // 0..100
 };
 
@@ -230,7 +230,19 @@ constexpr SelfCollisionPair SELF_COLLISION_PAIRS[] = {
 constexpr int NUM_SELF_COLLISION_PAIRS = int(sizeof(SELF_COLLISION_PAIRS) / sizeof(SELF_COLLISION_PAIRS[0]));
 static_assert(NUM_SELF_COLLISION_PAIRS == 104);
 
+enum Gesture : uint8_t { STILL, ROLL, KICK, SPASM, FLEX, EXTEND, CURL };
+struct Opening {
+    bool active;
+    unsigned variant;
+    float time, duration;
+    Vec3 dir,x[NUM_BODIES],v[NUM_BODIES],w[NUM_BODIES];
+    Quat q[NUM_BODIES];
+};
 struct Rig {
+    Opening opening;
+    Gesture gesture;
+    float landed, lastSupport;
+
     RigidBody bodies[NUM_BODIES];
     Joint joints[NUM_JOINTS];
     ProbeState probes[NUM_PROBES];

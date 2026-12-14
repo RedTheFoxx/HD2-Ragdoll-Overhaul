@@ -21,6 +21,7 @@ static rb::RbConfig rbCfg{125, 12, 80, 100, 65, 40, 35, 65, 1800, 45, 550,
                           80, 650, 80, 75, 85, 300, 1, 1, 65, 1600, 85};
 static volatile LONG started, busy, eligibleClips, skipLogs;
 static uint32_t sequence;
+static int openingPercent=65;
 static constexpr uintptr_t activateAddress = 0x7c6560, integrateAddress = 0x7c7e50;
 
 static void logLine(const char* fmt, ...) {
@@ -298,9 +299,12 @@ static void consumeHitImpulsesForRb(void* c, RbSlot* s) {
             else if (ptIdx == 11 || ptIdx == 12) s->rig.hitZone = rb::HIT_LEG_A;
             else if (ptIdx == 14 || ptIdx == 15) s->rig.hitZone = rb::HIT_LEG_B;
             else s->rig.hitZone = rb::HIT_TORSO;
+            if (rb::lenSq({oldA.x,oldA.y,oldA.z})>1.e-5f)
+                s->rig.hitDir=rb::normalizeSafe({oldA.x,oldA.y,oldA.z},s->rig.hitDir);
             if (s->rig.hitZone == rb::HIT_HEAD) s->rig.archetype = rb::ARCH_DROP;
             else if (s->rig.hitZone == rb::HIT_BLAST) s->rig.archetype = rb::ARCH_BLAST;
         }
+        s->rig.opening.active=false;
         rb::applyHitSlotToRig(s->rig, rbCfg, ptIdx, {oldA.x, oldA.y, oldA.z}, rem);
         // Clear slot+0x00 so HD2's 0x7CDA70 can immediately reuse it on future hits/blasts.
         storeAt<void*>(entry, 0x00u, nullptr);
@@ -420,6 +424,10 @@ static bool initOrWakeRbRig(void* c, void* root, bool hasContext, bool isWake) {
     }
 
     consumeHitImpulsesForRb(c, s);
+    if (!isWake) rb::planFall(s->rig,openingPercent);
+    if (cfg.trace) logLine("fall=%u intro_ms=%u variant=%u ground=%u dir=%.2f,%.2f,%.2f",id,
+        unsigned(s->rig.opening.duration*1000),s->rig.opening.variant,unsigned(s->rig.gesture),
+        s->rig.opening.dir.x,s->rig.opening.dir.y,s->rig.opening.dir.z);
     rb::syncNativeLandmarks(c, s->rig);
     storeAt<float>(c, 0x68d0u, 1.f);
     clearHybrid(c);
@@ -1132,7 +1140,7 @@ extern "C" __declspec(dllexport) void __cdecl InitializeASI() {
     if (f != INVALID_HANDLE_VALUE) CloseHandle(f);
 
     cfg.mode = setting(L"Mode", 0, 0, 3);
-    logLine("HD2 Ragdoll Overhaul 4.2.2 | mode=%d", cfg.mode);
+    logLine("HD2 Ragdoll Overhaul 4.3.0 | mode=%d", cfg.mode);
     if (!cfg.mode) { logLine("disabled"); return; }
     if (uintptr_t(GetModuleHandleW(nullptr)) != 0x400000 || !matchesClient(file)) {
         logLine("inactive: unsupported executable");
@@ -1152,16 +1160,18 @@ extern "C" __declspec(dllexport) void __cdecl InitializeASI() {
     cfg.hitForce = setting(L"HitForcePercent", 65, 20, 120);
     cfg.groundFriction = setting(L"GroundFriction", 80, 0, 100);
 
-    opt.hybrid = setting(L"HybridPercent", 0, 0, 100);
+    // Mode 3 never requests a prerecorded death clip.
+    opt.hybrid = cfg.mode==3 ? 0 : setting(L"HybridPercent", 0, 0, 100);
+    openingPercent = setting(L"ProceduralPercent",65,0,100);
     opt.handoff = setting(L"HandoffPercent", 32, 20, 85);
     opt.carry = setting(L"MotionCarry", 85, 0, 100);
     opt.resistance = setting(L"JointResistance", 45, 0, 100);
     opt.relaxMs = setting(L"RelaxMs", 550, 100, 1500);
     opt.grip = setting(L"GripStrength", 80, 0, 100);
     opt.holdMs = setting(L"GripMs", 650, 100, 1500);
-    opt.reactions = setting(L"ReactionMode", 1, 0, 2);
+    opt.reactions = setting(L"ReactionMode", 1, 0, cfg.mode==3 ? 3 : 2);
     opt.strength = setting(L"ReactionStrength", 65, 0, 100);
-    opt.reactionMs = setting(L"ReactionMs", 1600, 350, 3800);
+    opt.reactionMs = setting(L"ReactionMs", 1600, 350, cfg.mode==3 ? 5500 : 3800);
     opt.jointVariety = setting(L"JointVariety", 65, 0, 100);
     opt.euphoria = setting(L"EuphoriaStrength", 80, 0, 100);
     opt.footPlantMs = setting(L"FootPlantMs", 300, 0, 600);

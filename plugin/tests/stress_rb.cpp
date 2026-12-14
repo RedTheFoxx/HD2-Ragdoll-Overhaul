@@ -838,7 +838,73 @@ static void testLateWakeAfterHardCapAndWaterExit() {
 
 } // namespace
 
+static void testProcedural() {
+    RbConfig cfg=defaultRbCfg();
+    cfg.reactionMode=3; cfg.reactionMs=3900; cfg.reactionStrength=90;
+    cfg.gravityPercent=135; cfg.groundFriction=85;
+    Vec3 pos[NUM_BONES]{}; Quat rot[NUM_BONES]{};
+    buildCanonicalSkeleton(pos,rot);
+    MockWorld mw{ENV_FLAT_GROUND,0.f};
+    // Hold the seed fixed so random variation cannot hide identical responses.
+    Quat poses[70][NUM_BODIES]{};
+    int count=0;
+    for(int z=1;z<=7;z++) for(int d=0;d<10;d++){
+        float theta=d*PI_F/4;
+        Vec3 dir=d<8?Vec3{sinf(theta),0,cosf(theta)}:Vec3{0,d==8?1.f:-1.f,0};
+        Rig sample{};
+        assert(initRigFromGraphicBones(sample,cfg,1,993,z,dir,pos,rot,{}));
+        planFall(sample,100);
+        for(int i=0;i<24;i++) assert(animateOpening(sample,cfg,sample.opening.duration/40.f,nullptr,nullptr));
+        for(int i=0;i<NUM_BODIES;i++) poses[count][i]=sample.bodies[i].q;
+        for(int k=0;k<count;k++){
+            float diff=0;
+            for(int i=0;i<NUM_BODIES;i++)
+                diff+=lenSq(quatToRotVec(quatMul(poses[k][i],quatConj(poses[count][i]))));
+            assert(diff>.0001f);
+        }
+        count++;
+    }
+    puts("PASS 70 distinct poses at a fixed seed");
+    int full=0, rolls=0,active=0;
+    float maxRoll=1.f,maxK=0;
+    for(int z=1;z<=7;z++) for(int d=0;d<10;d++){
+        float theta=d*PI_F/4;
+        Vec3 dir=d<8?Vec3{sinf(theta),0,cosf(theta)}:Vec3{0,d==8?1.f:-1.f,0};
+        Rig r{};
+        assert(initRigFromGraphicBones(r,cfg,1,31337u*(z*10+d),z,dir,pos,rot,{}));
+        planFall(r,100);
+        assert(r.opening.active);
+        r.gesture=Gesture(d%7);
+        Vec3 start{}; bool seen=false;
+        for(int i=0;i<570;i++){
+            advanceRigFrame(r,cfg,1.f/60.f,0,100,mockWorldSweep,&mw,1);
+            checkRigSanity(r,.035f);
+            if(r.reacted) {
+                Vec3 f=quatRotate(r.bodies[B_THORAX].q,{0,0,1});
+                if(!seen){start=f;seen=true;}
+                if(r.gesture==ROLL) maxRoll=fminf(maxRoll,dot(start,f));
+                if(r.gesture==KICK) maxK=fmaxf(maxK,len(r.bodies[B_FOOT_L].v));
+            }
+        }
+        if(r.opening.time>=r.opening.duration-.009f) full++;
+        if(seen) active++;
+        if(r.gesture==ROLL && seen) rolls++;
+        assert(r.asleep && !r.opening.active);
+        assert(r.gesture!=STILL || !seen);
+    }
+    printf("openings %d/70 active %d rolls %d min dot %.3f foot speed %.2f\n",full,active,rolls,maxRoll,maxK);
+    assert(full>=60 && active>=48 && maxK>1.f && maxRoll<.4f);
+    Rig r{};
+    assert(initRigFromGraphicBones(r,cfg,1,73,HIT_HEAD,{1,0,0},pos,rot,{}));
+    planFall(r,0); assert(!r.opening.active);
+    r.gesture=SPASM; r.age=1.f;
+    groundMotion(r,cfg); assert(!r.reacted);
+    r.inWater=true; groundMotion(r,cfg); assert(r.stopped && !r.reacted);
+    puts("PASS procedural openings and ground motion");
+}
+
 int main() {
+    testProcedural();
     testMath3D();
     testZeroPopSkinning();
     testMultiEnvPhysics();

@@ -34,6 +34,8 @@ inline void setMotorEuler(Joint& j, float swingX, float swingZ, float twistY,
     setMotor(j, clampedJointTarget(j, swingX, swingZ, twistY), stiffness, maxTorque);
 }
 
+#include "ground_motion.h"
+
 inline bool probeNormalValid(const ProbeState& pr) {
     return pr.inContact && finiteVec(pr.normal) && lenSq(pr.normal) > 0.90f;
 }
@@ -417,7 +419,7 @@ inline void updateEuphoria(Rig& rig, const RbConfig& cfg, float h, int hp, int m
     }
 
     // 4. Residual Injured Motion / Post-Fall Agony Waves (ReactionMode 1 = living injured, 2 = dramatic)
-    if (cfg.reactionMode > 0 && cfg.reactionStrength > 0 && !rig.stopped && !rig.inWater) {
+    if (cfg.reactionMode > 0 && cfg.reactionMode < 3 && cfg.reactionStrength > 0 && !rig.stopped && !rig.inWater) {
         if (cfg.reactionMode == 1 && !(hp > 0 && hp < maxHp)) {
             if (rig.reacted) rig.stopped = true;
             return;

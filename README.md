@@ -1,14 +1,15 @@
-# HD2 Ragdoll Overhaul (v4.2.2)
+# HD2 Ragdoll Overhaul (v4.3.0)
 
 32-bit C++ ASI plugin and reverse-engineering documentation for **Hidden & Dangerous 2: Sabre Squadron** (GOG *Courage Under Fire* client, `HD2_SabreSquadron.exe`), replacing the native 100 ms / 16-particle ragdoll pipeline with a continuous 120 Hz **17-rigid-body XPBD solver**, procedural **Euphoria-style biomechanical fall choreographies**, and `.4ds`-calibrated uniform self-collision.
 
 > Intended for single-player use only — remove the ASI plugin before launching multiplayer.
 
-## Key Features (v4.2.2)
+## Key Features (v4.3.0)
 
 - **Saved ragdoll poses** — Mode 3 converts bone rotations into native segment coordinates and synchronizes interpolation snapshots. When loading older saves, it corrects recognized XPBD poses in memory. The save format and game writer remain unchanged.
 
-- **100% Immediate Plugin Ragdoll (`Mode=3`, `HybridPercent=0`)**: Bypasses canned death animations at `0x7B0D70` and `0x7A7AC7` from frame 0 while preserving seated vehicle deaths (`mode=2`). Legacy observation (`Mode=1`) and Verlet v3 (`Mode=2`) remain selectable in `HD2.RagdollOverhaul.ini`.
+- **Procedural falls (Mode 3)**. Eligible characters start from their current pose. ProceduralPercent selects a short direction-dependent animation before XPBD takes over. The remaining falls use immediate physics. Vehicle handling stays with the game. Mode 3 ignores HybridPercent.
+- **Ground motion (ReactionMode 3)**. Supported bodies may roll, kick, curl, twitch, flex, extend or stay still. The motions fade out and do not replay on wake.
 - **17-Body / 16-Joint 6-DOF XPBD Solver**: Simulates pelvis, abdomen, thorax, neck, head, arms, forearms, hands, thighs, shins, and feet (~84 kg anatomical mass distribution and principal inertia tensors) at fixed `120 Hz` substeps with quaternion interpolation and native `I3D_frame` 23-bone hierarchical skinning (`S_matrix`, no `t=0` pop).
 - **Uniform-Calibrated Self-Collision (104 pairs)**: Separates `.4ds`-measured uniform thickness `selfRadius` (jackets, winter greatcoats, trousers, boots) from the 24 floor/wall contact probes (zero hovering), adds wool-on-wool cloth static friction, tightened compliance (`alphaTilde = 3.0e-5 / h^2`), and gradual `selfSlack` release for close starting poses (e.g. hands gripping a rifle).
 - **Procedural Active Fall Choreographies & Reflexes**: Hit-zone specific collapses (`ARCH_DROP` on headshots, directional `ARCH_STAGGER` capture-point steps, `ARCH_KNEE`, `ARCH_SPIN`, `ARCH_FOLD`, `ARCH_BLAST`), catch-fall ground bracing, viscoelastic ledge/wall hand grips, local Coulomb ground friction, native thud sound triggers (`0x7CE260`) & native blood pool decals on settle (`0x7B3C20` with synced `P[0..2]` surface normals), water buoyancy + dry-exit recovery, energy-based sleeping, and late wake-on-shot/blast support (`lastWakeAge` / `wokenFromSleep`).
@@ -60,7 +61,7 @@ c++ -std=c++17 -Wall -Wextra -Werror -O2 plugin/tests/stress_rb.cpp -o /tmp/stre
    ```bash
    HD2_DIR="/path/to/Hidden and Dangerous 2" bash plugin/installer.sh install expressif
    ```
-2. Check `scripts/HD2.RagdollOverhaul.log` after running a mission for `HD2 Ragdoll Overhaul 4.2.2 | mode=3`, `SHA256 OK`, and `ready: 10 calls`.
+2. Check `scripts/HD2.RagdollOverhaul.log` after running a mission for `HD2 Ragdoll Overhaul 4.3.0 | mode=3`, `SHA256 OK`, and `ready: 10 calls`.
 
 ## License
 

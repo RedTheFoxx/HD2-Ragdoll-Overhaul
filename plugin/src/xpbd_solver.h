@@ -13,6 +13,8 @@ struct WorldHit {
 
 using WorldSweepFn = WorldHit (*)(void* ctx, Vec3 start, Vec3 delta, float radius, bool checkWater);
 
+#include "procedural_fall.h"
+
 inline float materialBounceFactor(uint8_t code) {
     if ((code >= 11 && code <= 20) || (code >= 66 && code <= 72) || (code >= 85 && code <= 95))
         return 0.50f;
@@ -436,6 +438,7 @@ inline void stepRigidBodySubstep(Rig& rig, const RbConfig& cfg, float h, int hp,
 
     // 2. Active Euphoria biomechanical reflexes & surface grabs
     updateEuphoria(rig, cfg, h, hp, maxHp);
+    groundMotion(rig,cfg);
 
     // 3. Integrate external forces (gravity or water buoyancy) and predict poses
     float gravY = -9.81f * clampf(cfg.gravityPercent * 0.01f, 0.5f, 2.5f);
@@ -631,6 +634,7 @@ inline void stepRigidBodySubstep(Rig& rig, const RbConfig& cfg, float h, int hp,
                             (cfg.reactionMode == 1 && hp > 0 && hp < maxHp);
     bool motorStillWorking = (!rig.wokenFromSleep && reactionEligible && !rig.stopped &&
                               rig.age < 4.5f && rig.archetype != ARCH_DROP && rig.hitZone != HIT_HEAD);
+    if (cfg.reactionMode==3 && cfg.reactionStrength && !rig.stopped && !rig.wokenFromSleep && rig.landed) motorStillWorking=true;
     if (activeAge >= minDelayS && !motorStillWorking && rig.grip.handBody == 0) {
         float maxLinSq = 0.f, maxCoreAngSq = 0.f, maxExtAngSq = 0.f;
         int groundedBodies = 0;
@@ -674,8 +678,10 @@ inline void advanceRigFrame(Rig& rig, const RbConfig& cfg, float dtSec, int hp, 
 
     while (rig.accum >= H_SUB && steps < 6 && !rig.asleep) {
         bool doCol = (rig.colCounter == 0) || ((rig.colCounter % unsigned(colPeriod)) == 0);
-        stepRigidBodySubstep(rig, cfg, H_SUB, hp, maxHp, doCol, sweep, ctx);
-        ++rig.colCounter;
+        if (!animateOpening(rig,cfg,H_SUB,sweep,ctx)) {
+            stepRigidBodySubstep(rig, cfg, H_SUB, hp, maxHp, doCol, sweep, ctx);
+            ++rig.colCounter;
+        }
         rig.accum -= H_SUB;
         ++steps;
     }

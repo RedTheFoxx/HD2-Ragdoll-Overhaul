@@ -1,4 +1,4 @@
-# HD2 Ragdoll Overhaul · 4.2.2
+# HD2 Ragdoll Overhaul · 4.3.0
 
 En mode 3, les rotations des os sont converties dans les repères des segments natifs. Les poses locales et les deux états d’interpolation sont synchronisés. Au chargement, le plugin reconnaît les anciennes poses XPBD par les axes des huit segments des membres et les corrige en mémoire. Les poses incomplètes ou ambiguës restent sous le contrôle du jeu. Le format de sauvegarde et le code d’écriture du jeu sont inchangés.
 
@@ -8,7 +8,15 @@ Le test facultatif tests/reload.py reçoit en argument une copie d’une sauvega
 
 Plugin ASI 32 bits pour **Hidden & Dangerous 2 · Sabre Squadron**, client GOG *Courage Under Fire*. Destiné au solo (retirer avant le multijoueur).
 
-La version 4.2.1 conserve le pipeline **100 % ragdoll immédiat dès la mort (`Mode=3`, `HybridPercent=0`)** et corrige la mare de sang sous les cadavres immobilisés (`0x7B3C20` appelé à l'endormissement avec synchronisation des normales/contacts `P[0..2]`), tout en conservant les améliorations 4.2.0 :
+## Chutes procédurales
+
+Le profil expressif utilise `Mode=3`. Pour 65 % des chutes éligibles, le plugin anime la pose courante pendant 0,16 à 0,52 s avant de transmettre les vitesses au solveur. Les autres passent directement en physique. Une pose trop basse, un nouvel impact ou un obstacle peuvent court-circuiter cette phase. Le plugin conserve le traitement du jeu pour les véhicules et les squelettes incompatibles.
+
+Trois variantes de rythme combinent recul, contrebalancement et torsion. La direction est continue dans le repère du bassin. Les sept catégories sont la tête, le torse, chaque bras, chaque jambe et le souffle. Aucun clip de mort du jeu ne sert à produire ces mouvements.
+
+Avec `ReactionMode=3`, le contact du tronc ou du bassin déclenche une réaction différée. Le journal indique le mouvement choisi dans le champ `ground`. Les valeurs de 0 à 6 correspondent à l’immobilité, au retournement, aux battements des jambes, aux spasmes, à la flexion, à l’extension et au repli. La flexion et l’extension sont des évocations visuelles stylisées. Les contraintes physiques peuvent limiter le mouvement. Les réactions s’atténuent et ne recommencent pas lors du réveil du corps.
+
+Dans le ZIP, copier les deux fichiers de scripts après avoir fermé le jeu et sauvegardé les anciens fichiers. Pour conserver un INI personnalisé, reporter les réglages ci-dessous. `ProceduralPercent=0` rétablit la chute immédiate.
 
 - **Auto-collision calibrée sur l’épaisseur réelle des uniformes (104 paires)** — Séparation stricte entre les rayons d’auto-collision `selfRadius` (mesurés sur les maillages `.4ds` en uniforme/manteau : torse `0,146 m`, abdomen/bassin `0,138 m`, cou `0,072 m`, bras `0,062 m`, avant-bras `0,052 m`, mains `0,042 m`, cuisses `0,088 m`, tibias `0,070 m`, bottes `0,050 m`) et les 24 sondes de collision sol/murs inchangées (zéro lévitation au sol), suppression de la réduction `0,82×`, raideur d’auto-collision resserrée (`alphaTilde = 3.0e-5 / h^2`), ajout de 26 paires manquantes (cou/col, bassin/abdomen vs haut du bras, mains vs biceps et pieds) et frottement statique tissu-sur-tissu.
 - **Zéro sursaut initial (`selfSlack`)** — Relâchement progressif des chevauchements initiaux de pose (ex. mains saisissant un fusil à `t = 0`).
@@ -24,7 +32,7 @@ La version 4.2.1 conserve le pipeline **100 % ragdoll immédiat dès la mort (`M
 3. **Auto-collision capsule-vs-capsule calibrée uniforme (`SelfCollision=1`, 104 paires)** — Empêche les bras, avant-bras, mains, jambes, bottes et vêtements/manteaux de traverser le torse ou de se croiser tout en gardant les contacts sol/mur exacts.
 4. **Frottement de Coulomb local + rebond réaliste** — Plus de freinage global `supportCount` qui ralentissait des membres encore en l’air, et plus de rebonds élastiques : les corps mordent le sol (`GroundFriction`, `ReboundPercent`) et s’immobilisent par critère d’énergie réelle.
 5. **Contrôleur biomécanique actif (Euphoria)** — Couples articulaires bornés en N·m pilotant :
-   - **Tête (`HIT_HEAD`)** : effondrement immédiat sans tonus musculaire.
+   - **Tête (`HIT_HEAD`)** : relâchement à la transition vers la physique.
    - **Appui & pas de rattrapage (`StumbleStep`, `FootPlantMs`)** : calcul du centre de masse et bascule dynamique du pied libre vers le *Capture Point* avant de céder.
    - **Parade au sol (`BraceStrength`)** : extension du bras vers la direction de chute, flexion du coude amortissante et extension du poignet.
    - **Saisie de rebord/mur (`GripStrength`, `GripMs`)** & **mouvements résiduels (`ReactionMode`)**.
@@ -51,13 +59,13 @@ Fermer le jeu. Depuis le dossier `plugin` :
 | GravityPercent | 125 | 135 | Gravité (`100 = -9,81 m/s²`) |
 | ReboundPercent / GroundFriction | 12 / 80 | 10 / 85 | Impact sourd et adhérence Coulomb locale |
 | SelfCollision | 1 | 1 | Auto-collision capsule-vs-capsule |
-| HybridPercent / HandoffPercent / MotionCarry | 0 / 32 / 85 | 0 / 30 / 90 | `0` = ragdoll immédiat 100 % plugin (zéro clip de mort natif) |
+| ProceduralPercent / MotionCarry | 65 / 85 | 65 / 90 | Part animée et transfert de vitesse en pourcentage |
 | EuphoriaStrength / StumbleStep / BraceStrength | 80 / 75 / 85 | 95 / 85 / 90 | Chorégraphies procédurales actives, pas de rattrapage, parade au sol |
 | FootPlantMs | 360 | 440 | Durée d'appui des chorégraphies procédurales (`STAGGER`/`KNEE`/`FOLD`) |
-| ReactionMode / ReactionStrength / ReactionMs | 1 / 65 / 1600 | 2 / 85 / 2200 | Ondes post-impact sur blessés |
+| ReactionMode / ReactionStrength / ReactionMs | 3 / 80 / 3500 | 3 / 90 / 3900 | Réactions au sol, intensité et durée maximale en ms |
 | Trace | 1 | 2 | Niveau de journalisation (`HD2.RagdollOverhaul.log`) |
 
 ## Vérification hors jeu
 
 Compilation et suite complète : `bash build.sh && bash test.sh` ([resultats.txt](tests/resultats.txt)).
-Vérifier dans `scripts/HD2.RagdollOverhaul.log` les lignes `HD2 Ragdoll Overhaul 4.2.2 | mode=3`, `SHA256 OK`, `ready: 10 calls`, puis `solver=xpbd17` (`mode=4`).
+Vérifier dans `scripts/HD2.RagdollOverhaul.log` les lignes `HD2 Ragdoll Overhaul 4.3.0 | mode=3`, `SHA256 OK`, `ready: 10 calls`, puis `solver=xpbd17` (`mode=4`).

@@ -838,7 +838,7 @@ s.u.ctl_flush_tb()
 
 # Configure Mode=3 (17-body XPBD), set up bullet hit + pelvis carry
 s.put(config, '12I', 3, 40, 35, 12, 1800, 25, 333, 0, 100, 125, 65, 80)
-s.put(rb_config, '22I', 125, 12, 80, 100, 65, 40, 35, 65, 1800, 45, 550, 80, 650, 80, 75, 85, 300, 1, 1, 65, 1600, 85)
+s.put(rb_config, '22I', 125, 12, 80, 100, 65, 40, 35, 65, 1800, 45, 550, 80, 650, 80, 75, 85, 300, 1, 3, 90, 3900, 85)
 s.put(s.obj+0x6844, 'I', 0)
 s.put(s.obj+0x6744, 'I', 0)
 s.put(s.obj+0x6740, 'B', 0)
@@ -865,7 +865,7 @@ for i,b in enumerate((22,8,6,17,19,16,18,10,2,11,3)):
     s.put(buf,'I',b)
     s.put(buf+16,'16f',1,0,0,0, 0,0,1,0, 0,-1,0,0, 0,0,0,1)
 ran_frames = 0
-for frm in range(420):
+for frm in range(600):
     if frm % 6 == 0:
         invoke(sim100, 'I', 100)
     invoke(interp, 'If', s.word(s.obj+0x68b4), 0.5)
@@ -987,7 +987,7 @@ assert counters['native_sim'] == 1 and counters['native_interp'] == 1 and counte
 for hk in rb_hooks:
     s.u.hook_del(hk)
 
-# Verify Mode=3 pure immediate ragdoll enforcement (HybridPercent=0 strips canned base-game death clips)
+# Verify Mode=3 native clip bypass (HybridPercent=0 strips canned base-game death clips)
 pure_calls = []
 def pure_rec(uc, addr, size, user):
     sp = uc.reg_read(UC_X86_REG_ESP)
@@ -1033,5 +1033,5 @@ s.put(s.obj + 0x6744, 'I', 0)
 
 for hk in pure_hooks:
     s.u.hook_del(hk)
-print('PASS Mode=3 pure immediate ragdoll enforcement (strips base death clips at 0x74EC68 & 0x7A7AC7, preserves vehicle mode=2)')
+print('PASS Mode=3 native clip bypass (strips base death clips at 0x74EC68 & 0x7A7AC7, preserves vehicle mode=2)')
 print('PASS Mode=3 end-to-end Unicorn x86: 10 hooks, 17-RB XPBD, 23-bone FK/root sync, 0x718900 sweep, wake-on-shot & fallback!')
