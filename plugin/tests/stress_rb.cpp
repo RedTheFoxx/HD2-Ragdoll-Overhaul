@@ -2,6 +2,7 @@
 #include <cassert>
 #include <chrono>
 #include <cmath>
+#include <algorithm>
 #include <cstdio>
 #include <vector>
 
@@ -866,7 +867,9 @@ static void testProcedural() {
     }
     puts("PASS 70 distinct poses at a fixed seed");
     int full=0, rolls=0,active=0;
-    float maxRoll=1.f,maxK=0;
+    float maxRoll=1.f;
+    static float feet[70*570];
+    int samples=0;
     for(int z=1;z<=7;z++) for(int d=0;d<10;d++){
         float theta=d*PI_F/4;
         Vec3 dir=d<8?Vec3{sinf(theta),0,cosf(theta)}:Vec3{0,d==8?1.f:-1.f,0};
@@ -883,7 +886,9 @@ static void testProcedural() {
                 Vec3 f=quatRotate(r.bodies[B_THORAX].q,{0,0,1});
                 if(!seen){start=f;seen=true;}
                 if(r.gesture==ROLL) maxRoll=fminf(maxRoll,dot(start,f));
-                if(r.gesture==KICK) maxK=fmaxf(maxK,len(r.bodies[B_FOOT_L].v));
+                // Once the fall is over, dying movements must stay slow.
+                if(!r.asleep && r.age>r.landed+1.2f)
+                    feet[samples++]=fmaxf(len(r.bodies[B_FOOT_L].v),len(r.bodies[B_FOOT_R].v));
             }
         }
         if(r.opening.time>=r.opening.duration-.009f) full++;
@@ -892,12 +897,14 @@ static void testProcedural() {
         assert(r.asleep && !r.opening.active);
         assert(r.gesture!=STILL || !seen);
     }
-    printf("openings %d/70 active %d rolls %d min dot %.3f foot speed %.2f\n",full,active,rolls,maxRoll,maxK);
-    assert(full>=60 && active>=48 && maxK>1.f && maxRoll<.4f);
+    std::sort(feet,feet+samples);
+    float p99=feet[samples*99/100];
+    printf("openings %d/70 active %d rolls %d min dot %.3f grounded foot speed p99 %.2f\n",full,active,rolls,maxRoll,p99);
+    assert(full>=60 && active>=48 && p99<1.5f && maxRoll<.4f);
     Rig r{};
     assert(initRigFromGraphicBones(r,cfg,1,73,HIT_HEAD,{1,0,0},pos,rot,{}));
     planFall(r,0); assert(!r.opening.active);
-    r.gesture=SPASM; r.age=1.f;
+    r.gesture=CLENCH; r.age=1.f;
     groundMotion(r,cfg); assert(!r.reacted);
     r.inWater=true; groundMotion(r,cfg); assert(r.stopped && !r.reacted);
     puts("PASS procedural openings and ground motion");
@@ -983,7 +990,33 @@ static void testObstacles() {
     puts("PASS selective interruption, rail, lost support, sleeping capsule and separating motor");
 }
 
+static void testLiesFlat() {
+    RbConfig cfg=defaultRbCfg();
+    MockWorld mw{ENV_FLAT_GROUND,0.f};
+    for(float face:{1.f,-1.f}) { // on the back, then on the belly
+        Vec3 pos[NUM_BONES]{}; Quat rot[NUM_BONES]{};
+        buildCanonicalSkeleton(pos,rot);
+        // Straight legs, as on the mesh, laid down just above the ground.
+        for(int knee:{2,3}) pos[knee].z=pos[knee-2].z=pos[knee+8].z;
+        Quat lay=quatFromAxisAngle({1.f,0.f,0.f},-.5f*PI_F*face);
+        for(int g=0;g<NUM_BONES;g++) { pos[g]=quatRotate(lay,pos[g])+Vec3{0.f,.25f,0.f}; rot[g]=lay; }
+        Rig r{};
+        assert(initRigFromGraphicBones(r,cfg,1,11,HIT_HEAD,{0,-1,0},pos,rot,{}));
+        for(int i=0;i<600;i++) advanceRigFrame(r,cfg,1.f/60,0,100,mockWorldSweep,&mw,1);
+        float pelvis=r.bodies[B_PELVIS].x.y, belly=r.bodies[B_ABDOMEN].x.y, chest=r.bodies[B_THORAX].x.y;
+        float thigh=r.bodies[B_THIGH_L].x.y, calf=r.bodies[B_SHIN_L].x.y;
+        printf("lying %s axis height: pelvis %.3f belly %.3f chest %.3f thigh %.3f calf %.3f\n",
+               face>0?"supine":"prone",pelvis,belly,chest,thigh,calf);
+        assert(r.asleep);
+        // Every part must rest on the uniform's surface: no arch, nothing sunk into the ground.
+        if(face>0) assert(thigh>.095f && calf>.07f && belly<thigh);
+        else assert(pelvis>.17f && chest>.15f && thigh>.11f);
+    }
+    puts("PASS corpse lies flat on its back and belly");
+}
+
 int main() {
+    testLiesFlat();
     testObstacles();
     testProcedural();
     testMath3D();

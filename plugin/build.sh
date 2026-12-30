@@ -36,5 +36,5 @@ sed -e 's/^Mode=.*/Mode=3/' \
     -e 's/^StumbleStep=.*/StumbleStep=85/' -e 's/^BraceStrength=.*/BraceStrength=90/' \
     -e 's/^FootPlantMs=.*/FootPlantMs=440/' -e 's/^SelfCollision=.*/SelfCollision=1/' \
     -e 's/^ReactionMode=.*/ReactionMode=3/' -e 's/^ReactionStrength=.*/ReactionStrength=90/' \
-    -e 's/^ReactionMs=.*/ReactionMs=3900/' -e 's/^Trace=.*/Trace=2/' \
+    -e 's/^ReactionMs=.*/ReactionMs=5200/' -e 's/^Trace=.*/Trace=2/' \
   "config/$name.ini" >dist/profiles/expressif.ini

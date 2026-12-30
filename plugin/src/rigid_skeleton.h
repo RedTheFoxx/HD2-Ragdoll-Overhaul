@@ -6,7 +6,7 @@ namespace rb {
 constexpr int NUM_BODIES = 17;
 constexpr int NUM_JOINTS = 16;
 constexpr int NUM_BONES  = 23;
-constexpr int NUM_PROBES = 24;
+constexpr int NUM_PROBES = 30;
 constexpr int MAX_CONTACTS = 32;
 
 // Game's 23 graphical skeleton frames (0x816d18 order):
@@ -230,7 +230,7 @@ constexpr SelfCollisionPair SELF_COLLISION_PAIRS[] = {
 constexpr int NUM_SELF_COLLISION_PAIRS = int(sizeof(SELF_COLLISION_PAIRS) / sizeof(SELF_COLLISION_PAIRS[0]));
 static_assert(NUM_SELF_COLLISION_PAIRS == 104);
 
-enum Gesture : uint8_t { STILL, ROLL, KICK, SPASM, FLEX, EXTEND, CURL };
+enum Gesture : uint8_t { STILL, ROLL, DRAW, CLENCH, FLEX, EXTEND, CURL };
 struct Opening {
     unsigned blocked, supported;
     bool guided;
@@ -245,6 +245,8 @@ struct Rig {
     Opening opening;
     Gesture gesture;
     float landed, lastSupport;
+    uint8_t bout;                 // 1..3 = contraction in progress, 0 = none yet
+    Quat rest[NUM_JOINTS];        // pose the current contraction releases back to
 
     RigidBody bodies[NUM_BODIES];
     Joint joints[NUM_JOINTS];
@@ -634,9 +636,12 @@ inline bool initRigFromGraphicBones(Rig& rig, const RbConfig& cfg, uint32_t fall
         }
     }
 
-    // 7. 24 Swept-sphere world collision probes
+    // 7. 30 Swept-sphere world collision probes
+    // The uniform is not centred on the bones: it reaches much further in front (+Z) than
+    // behind. Sphere depths are measured on the mesh so that a body lies flat on either face.
+    auto ahead = [&](int body, Vec3 p, float z) { return p + quatRotate(rig.bodies[body].q, {0.f, 0.f, z}); };
     addProbe(rig, 0,  B_PELVIS,  rig.bodies[B_PELVIS].x, 0.120f, cfg, true);
-    addProbe(rig, 1,  B_ABDOMEN, rig.bodies[B_ABDOMEN].x, 0.115f, cfg);
+    addProbe(rig, 1,  B_ABDOMEN, ahead(B_ABDOMEN, rig.bodies[B_ABDOMEN].x, 0.025f), 0.090f, cfg);
     addProbe(rig, 2,  B_THORAX,  rig.bodies[B_THORAX].x, 0.125f, cfg);
     addProbe(rig, 3,  B_THORAX,  bonePos[17], 0.068f, cfg);
     addProbe(rig, 4,  B_THORAX,  bonePos[16], 0.068f, cfg);
@@ -649,16 +654,25 @@ inline bool initRigFromGraphicBones(Rig& rig, const RbConfig& cfg, uint32_t fall
     addProbe(rig, 11, B_FARM_R,  bodyEndpointWorld(rig.bodies[B_FARM_R], false, false), 0.043f, cfg);
     addProbe(rig, 12, B_FARM_R,  bodyEndpointWorld(rig.bodies[B_FARM_R], true, false),  0.038f, cfg);
     addProbe(rig, 13, B_HAND_R,  bodyEndpointWorld(rig.bodies[B_HAND_R], true, false),  0.032f, cfg);
-    addProbe(rig, 14, B_THIGH_L, rig.bodies[B_THIGH_L].x, 0.068f, cfg);
-    addProbe(rig, 15, B_SHIN_L,  bodyEndpointWorld(rig.bodies[B_SHIN_L], false, false), 0.054f, cfg);
-    addProbe(rig, 16, B_SHIN_L,  rig.bodies[B_SHIN_L].x, 0.050f, cfg);
+    addProbe(rig, 14, B_THIGH_L, ahead(B_THIGH_L, rig.bodies[B_THIGH_L].x, -0.021f), 0.089f, cfg);
+    addProbe(rig, 15, B_SHIN_L,  ahead(B_SHIN_L, bodyEndpointWorld(rig.bodies[B_SHIN_L], false, false), 0.006f), 0.078f, cfg);
+    addProbe(rig, 16, B_SHIN_L,  ahead(B_SHIN_L, rig.bodies[B_SHIN_L].x, -0.009f), 0.075f, cfg);
     addProbe(rig, 17, B_FOOT_L,  bodyEndpointWorld(rig.bodies[B_FOOT_L], false, false), 0.042f, cfg);
     addProbe(rig, 18, B_FOOT_L,  bodyEndpointWorld(rig.bodies[B_FOOT_L], true, false),  0.038f, cfg);
-    addProbe(rig, 19, B_THIGH_R, rig.bodies[B_THIGH_R].x, 0.068f, cfg);
-    addProbe(rig, 20, B_SHIN_R,  bodyEndpointWorld(rig.bodies[B_SHIN_R], false, false), 0.054f, cfg);
-    addProbe(rig, 21, B_SHIN_R,  rig.bodies[B_SHIN_R].x, 0.050f, cfg);
+    addProbe(rig, 19, B_THIGH_R, ahead(B_THIGH_R, rig.bodies[B_THIGH_R].x, -0.021f), 0.089f, cfg);
+    addProbe(rig, 20, B_SHIN_R,  ahead(B_SHIN_R, bodyEndpointWorld(rig.bodies[B_SHIN_R], false, false), 0.006f), 0.078f, cfg);
+    addProbe(rig, 21, B_SHIN_R,  ahead(B_SHIN_R, rig.bodies[B_SHIN_R].x, -0.009f), 0.075f, cfg);
     addProbe(rig, 22, B_FOOT_R,  bodyEndpointWorld(rig.bodies[B_FOOT_R], false, false), 0.042f, cfg);
     addProbe(rig, 23, B_FOOT_R,  bodyEndpointWorld(rig.bodies[B_FOOT_R], true, false),  0.038f, cfg);
+    // Belly side, small enough to stay inside the uniform from the flanks and the back.
+    addProbe(rig, 24, B_PELVIS,  ahead(B_PELVIS,  rig.bodies[B_PELVIS].x,  0.105f), 0.090f, cfg);
+    addProbe(rig, 25, B_THORAX,  ahead(B_THORAX,  rig.bodies[B_THORAX].x,  0.085f), 0.090f, cfg);
+    addProbe(rig, 26, B_THIGH_L, ahead(B_THIGH_L, rig.bodies[B_THIGH_L].x, 0.065f), 0.070f, cfg);
+    addProbe(rig, 27, B_THIGH_R, ahead(B_THIGH_R, rig.bodies[B_THIGH_R].x, 0.065f), 0.070f, cfg);
+    for (int side = 0; side < 2; ++side) { // upper chest, between the sternum and each shoulder
+        Vec3 chest = lerpVec(rig.bodies[B_THORAX].x, bonePos[side ? 16 : 17], 0.6f);
+        addProbe(rig, 28 + side, B_THORAX, ahead(B_THORAX, chest, 0.080f), 0.070f, cfg);
+    }
 
     // Measure initial animation pose self-collision overlaps (e.g. hands gripping a weapon) for smooth release.
     for (int p = 0; p < NUM_SELF_COLLISION_PAIRS; ++p) {

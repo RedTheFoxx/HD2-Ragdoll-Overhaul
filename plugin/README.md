@@ -1,4 +1,4 @@
-# HD2 Ragdoll Overhaul · 4.4.0
+# HD2 Ragdoll Overhaul · 4.5.2
 
 En mode 3, les rotations des os sont converties dans les repères des segments natifs. Les poses locales et les deux états d’interpolation sont synchronisés. Au chargement, le plugin reconnaît les anciennes poses XPBD par les axes des huit segments des membres et les corrige en mémoire. Les poses incomplètes ou ambiguës restent sous le contrôle du jeu. Le format de sauvegarde et le code d’écriture du jeu sont inchangés.
 
@@ -14,7 +14,9 @@ Sur un bras ou une jambe, le premier contact pendant l’ouverture confie le mou
 
 Les corps déjà immobilisés et encore suivis par le plugin servent d’appuis fixes à proximité. Les corps en mouvement ne se repoussent pas mutuellement. Les poses restaurées par le moteur sans simulation XPBD active ne sont pas ajoutées à cette liste. Le journal indique les groupes interrompus dans `blocked` (masque 1 tronc ou fin du guidage, 2 et 4 bras, 8 et 16 jambes). Le champ `guided` vaut 1 pendant le guidage partiel.
 
-Pour passer de la 4.3.0 à la 4.4.0, remplacer uniquement le fichier ASI. Aucun réglage supplémentaire.
+La 4.5.2 pose les corps à plat, sur le dos comme sur le ventre : les sphères de contact suivent l’épaisseur de l’uniforme, bien plus forte devant que derrière les os. Pour l’installer depuis la 4.5.0 ou la 4.5.1, remplacer uniquement le fichier ASI.
+
+Pour passer de la 4.4.0 à la 4.5.0, remplacer le fichier ASI. Pour une agonie plus longue, porter aussi `ReactionMs` à `5200` dans l’INI déjà installé.
 
 ## Chutes procédurales
 
@@ -22,7 +24,7 @@ Le profil expressif utilise `Mode=3`. Pour 65 % des chutes éligibles, le plugin
 
 Trois variantes de rythme combinent recul, contrebalancement et torsion. La direction est continue dans le repère du bassin. Les sept catégories sont la tête, le torse, chaque bras, chaque jambe et le souffle. Aucun clip de mort du jeu ne sert à produire ces mouvements.
 
-Avec `ReactionMode=3`, le contact du tronc ou du bassin déclenche une réaction différée. Le journal indique le mouvement choisi dans le champ `ground`. Les valeurs de 0 à 6 correspondent à l’immobilité, au retournement, aux battements des jambes, aux spasmes, à la flexion, à l’extension et au repli. La flexion et l’extension sont des évocations visuelles stylisées. Les contraintes physiques peuvent limiter le mouvement. Les réactions s’atténuent et ne recommencent pas lors du réveil du corps.
+Avec `ReactionMode=3`, le contact du tronc ou du bassin déclenche une agonie différée : jusqu’à trois contractions lentes de quelques membres, chacune suivie d’un relâchement et plus faible que la précédente, avec un corps entièrement mou entre les deux. Un membre déjà plié à fond par la chute se tend au lieu de se plier davantage. `ReactionMs` règle la durée de la séquence, raccourcie au besoin pour finir avant 7,5 s. Le journal indique le geste choisi dans le champ `ground`. Les valeurs de 0 à 6 correspondent à l’immobilité, au lent retournement sur le flanc, à la jambe qui se replie, à la crispation des bras, à la flexion, à l’extension et au repli. La flexion et l’extension sont des évocations visuelles stylisées. Les contraintes physiques peuvent limiter le mouvement. Les réactions ne recommencent pas lors du réveil du corps.
 
 Pour une première installation, copier les deux fichiers de scripts après avoir fermé le jeu et sauvegardé les anciens fichiers. Pour conserver un INI personnalisé, reporter les réglages ci-dessous. `ProceduralPercent=0` rétablit la chute immédiate.
 
@@ -70,10 +72,10 @@ Fermer le jeu. Depuis le dossier `plugin` :
 | ProceduralPercent / MotionCarry | 65 / 85 | 65 / 90 | Part animée et transfert de vitesse en pourcentage |
 | EuphoriaStrength / StumbleStep / BraceStrength | 80 / 75 / 85 | 95 / 85 / 90 | Chorégraphies procédurales actives, pas de rattrapage, parade au sol |
 | FootPlantMs | 360 | 440 | Durée d'appui des chorégraphies procédurales (`STAGGER`/`KNEE`/`FOLD`) |
-| ReactionMode / ReactionStrength / ReactionMs | 3 / 80 / 3500 | 3 / 90 / 3900 | Réactions au sol, intensité et durée maximale en ms |
+| ReactionMode / ReactionStrength / ReactionMs | 3 / 80 / 5200 | 3 / 90 / 5200 | Agonie au sol, intensité des contractions et durée en ms |
 | Trace | 1 | 2 | Niveau de journalisation (`HD2.RagdollOverhaul.log`) |
 
 ## Vérification hors jeu
 
 Compilation et suite complète : `bash build.sh && bash test.sh` ([resultats.txt](tests/resultats.txt)).
-Vérifier dans `scripts/HD2.RagdollOverhaul.log` les lignes `HD2 Ragdoll Overhaul 4.4.0 | mode=3`, `SHA256 OK`, `ready: 13 calls`, puis `solver=xpbd17` (`mode=4`).
+Vérifier dans `scripts/HD2.RagdollOverhaul.log` les lignes `HD2 Ragdoll Overhaul 4.5.2 | mode=3`, `SHA256 OK`, `ready: 13 calls`, puis `solver=xpbd17` (`mode=4`).

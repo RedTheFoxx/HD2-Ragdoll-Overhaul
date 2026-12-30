@@ -1172,7 +1172,7 @@ extern "C" __declspec(dllexport) void __cdecl InitializeASI() {
     if (f != INVALID_HANDLE_VALUE) CloseHandle(f);
 
     cfg.mode = setting(L"Mode", 0, 0, 3);
-    logLine("HD2 Ragdoll Overhaul 4.4.0 | mode=%d", cfg.mode);
+    logLine("HD2 Ragdoll Overhaul 4.5.2 | mode=%d", cfg.mode);
     if (!cfg.mode) { logLine("disabled"); return; }
     if (uintptr_t(GetModuleHandleW(nullptr)) != 0x400000 || !matchesClient(file)) {
         logLine("inactive: unsupported executable");

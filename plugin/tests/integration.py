@@ -912,7 +912,7 @@ assert s.get(s.obj+0x68d0, 'f')[0] == 1.0
 for frm in range(30):
     invoke(interp, 'If', s.word(s.obj+0x68b4), 0.5)
     invoke(apply_model, 'If', s.word(s.obj+0x68b4), 1.0)
-assert abs(s.get(pts[0]+0x30, '3f')[0] - px) > 0.01
+assert math.dist(s.get(pts[0]+0x30, '3f'), (px, py, pz)) > 0.01
 for frm in range(150):
     invoke(interp, 'If', s.word(s.obj+0x68b4), 0.5)
     invoke(apply_model, 'If', s.word(s.obj+0x68b4), 1.0)

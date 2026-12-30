@@ -7,8 +7,8 @@ inline void planFall(Rig& r, int chance) {
     a.dir=quatInvRotate(r.bodies[B_PELVIS].q,r.hitDir);
     unsigned pick=unsigned(100.f*rng.unit01());
     bool head=r.hitZone==HIT_HEAD;
-    r.gesture=pick<16 ? STILL : head ? (pick<48 ? EXTEND : pick<76 ? FLEX : SPASM)
-             : pick<39 ? ROLL : pick<61 ? KICK : pick<76 ? SPASM :
+    r.gesture=pick<16 ? STILL : head ? (pick<48 ? EXTEND : pick<76 ? FLEX : CLENCH)
+             : pick<39 ? ROLL : pick<61 ? DRAW : pick<76 ? CLENCH :
                pick<85 ? FLEX : pick<91 ? EXTEND : CURL;
     float height=r.bodies[B_THORAX].x.y-fminf(r.bodies[B_FOOT_L].x.y,r.bodies[B_FOOT_R].x.y);
     if (rng.unit01()*100.f>=chance || height<.86f || r.wokenFromSleep || r.inWater) return;
