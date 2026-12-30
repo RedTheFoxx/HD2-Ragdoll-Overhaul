@@ -95,6 +95,12 @@ inline void updateSurfaceGrip(Rig& rig, const RbConfig& cfg, float h) {
         reachSq > 0.72f * 0.72f || dot(hb.v, g.normal) > 2.0f) {
         g.handBody = 0;
         g.spent = true;
+        bool coreSup = rig.bodies[B_PELVIS].grounded ||
+                       ((rig.bodies[B_ABDOMEN].grounded || rig.bodies[B_THORAX].grounded) &&
+                        fabsf(thor.x.y - pelv.x.y) < 0.20f);
+        if (!coreSup) {
+            rig.hangTimer = fmaxf(rig.hangTimer, 0.45f);
+        }
         return;
     }
 
@@ -115,10 +121,18 @@ inline void updateEuphoria(Rig& rig, const RbConfig& cfg, float h, int hp, int m
         rig.joints[j].motorMaxTorque = 0.f;
     }
 
-    if (rig.asleep || rig.wokenFromSleep) return;
+    if (rig.asleep || rig.wokenFromSleep) {
+        rig.grip.handBody = 0;
+        return;
+    }
 
     float t = rig.age;
-    updateSurfaceGrip(rig, cfg, h);
+    if (rig.archetype != ARCH_DROP && rig.hitZone != HIT_HEAD) {
+        updateSurfaceGrip(rig, cfg, h);
+    } else if (rig.grip.handBody > 0) {
+        rig.grip.handBody = 0;
+        rig.grip.spent = true;
+    }
 
     // Subtle transient muscle tone resistance before complete relaxation (even with Euphoria low).
     float relaxS = clampf(cfg.relaxMs * 0.001f, 0.1f, 1.5f);

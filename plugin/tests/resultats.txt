@@ -24,22 +24,25 @@ PASS all three release paths discard the old rig before address reuse
 PASS Mode=3 native clip bypass (strips base death clips at 0x74EC68 & 0x7A7AC7, preserves vehicle mode=2)
 PASS Mode=3 end-to-end Unicorn x86: 13 hooks, 17-RB XPBD, 23-bone FK/root sync, 0x718900 sweep, wake-on-shot & fallback!
 PASS 192000 synthetic frames, Euphoria hit-zones, elbow torque, joint limits, grips
-lying supine axis height: pelvis 0.121 belly 0.098 chest 0.126 thigh 0.141 calf 0.081
-lying prone axis height: pelvis 0.192 belly 0.224 chest 0.173 thigh 0.132 calf 0.070
+lying supine axis height: pelvis 0.121 belly 0.091 chest 0.126 thigh 0.123 calf 0.084
+lying prone axis height: pelvis 0.185 belly 0.228 chest 0.172 thigh 0.139 calf 0.070
 PASS corpse lies flat on its back and belly
 obstacle 1 mask 3 guided steps 12
 obstacle 2 mask 1 guided steps 0
 obstacle 3 mask 1 guided steps 0
 PASS selective interruption, rail, lost support, sleeping capsule and separating motor
 PASS 70 distinct poses at a fixed seed
-openings 70/70 active 56 rolls 14 min dot -0.218 grounded foot speed p99 1.32
+openings 70/70 active 56 rolls 14 min dot -0.726 grounded foot speed p99 1.35
 PASS procedural openings and ground motion
+PASS passive soft-tissue joint elasticity (deadband, elastic rebound, clean settle)
+PASS agony variety (CLUTCH torso/arm/leg, supine/prone ROLL, fetal CURL, all 8 gestures settle)
+PASS surface release & detach (table edge, wall, ledge hang, railing snag, edge slide, 60deg slope)
 PASS math3d: 1000 quaternion/matrix/swing-twist round-trips & closest-segment
 PASS zero-pop t=0 23-bone hierarchical FK across standing/yawed/crouched/prone poses
 PASS multi-environment XPBD (flat ground, 35deg slope, stairs, water, wall/ledge grip)
 PASS self-collision, headshot vs torso stumble-step divergence, & 32/32 distinct poses
-PASS wake-on-shot, chaos fuzz (200000 iterations), & CPU bench: 0.1848 ms/corpse/frame
+PASS wake-on-shot, chaos fuzz (200000 iterations), & CPU bench: 0.2216 ms/corpse/frame
 PASS anatomical na01.4ds mesh integrity (ankles, knees, elbows, spine across 4 poses)
 PASS pure procedural fall choreographies (DROP, fwd/bwd STAGGER, KNEE, SPIN, FOLD)
-PASS uniform self-collision clearance (max pen 6.4 mm < 18.0 mm), t=0 zero-pop, & zero hover
+PASS uniform self-collision clearance (max pen 16.3 mm < 18.0 mm), t=0 zero-pop, & zero hover
 PASS late wake after 8.5s cap (age=12s) and water-exit recovery

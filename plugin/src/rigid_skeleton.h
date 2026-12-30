@@ -123,6 +123,12 @@ struct Joint {
     float swingXMin, swingXMax;
     float swingZMin, swingZMax;
     float twistMin, twistMax;
+    float softXMin, softXMax;
+    float softZMin, softZMax;
+    float softTwistMin, softTwistMax;
+    float elasticStiffness;
+    float elasticMaxTorque;
+    bool  shoulderCouple;
     float damping;
     float initSlack;
 
@@ -135,6 +141,7 @@ struct Joint {
     // XPBD per-substep Lagrange multipliers:
     Vec3 lambdaPos;
     Vec3 lambdaLimit;
+    Vec3 lambdaElastic;
     Vec3 lambdaMotor;
 };
 
@@ -144,6 +151,8 @@ struct ProbeState {
     bool inContact;
     float radius;
     float muS, muD;
+    float snagTimer;
+    float detachTimer;
     Vec3 localOffset;
     Vec3 safePos;
     Vec3 normal;
@@ -230,7 +239,7 @@ constexpr SelfCollisionPair SELF_COLLISION_PAIRS[] = {
 constexpr int NUM_SELF_COLLISION_PAIRS = int(sizeof(SELF_COLLISION_PAIRS) / sizeof(SELF_COLLISION_PAIRS[0]));
 static_assert(NUM_SELF_COLLISION_PAIRS == 104);
 
-enum Gesture : uint8_t { STILL, ROLL, DRAW, CLENCH, FLEX, EXTEND, CURL };
+enum Gesture : uint8_t { STILL, ROLL, DRAW, CLENCH, FLEX, EXTEND, CURL, CLUTCH };
 struct Opening {
     unsigned blocked, supported;
     bool guided;
@@ -246,6 +255,8 @@ struct Rig {
     Gesture gesture;
     float landed, lastSupport;
     uint8_t bout;                 // 1..3 = contraction in progress, 0 = none yet
+    bool agonyActive;             // true while groundMotion is actively contracting this substep
+    Vec3 rollStartFwd;            // thorax forward vector captured at start of bout 0
     Quat rest[NUM_JOINTS];        // pose the current contraction releases back to
 
     RigidBody bodies[NUM_BODIES];
@@ -271,6 +282,8 @@ struct Rig {
     uint32_t substepCount;
     uint32_t colCounter;
     float sleepAccum;
+    float hangTimer;
+    float timeSinceCol;
     float waterSurfaceY;
     bool inWater;
     bool asleep;
@@ -472,6 +485,15 @@ inline void initJoint(Rig& rig, int idx, uint8_t parent, uint8_t child, Vec3 piv
     if (j.swingXMin > j.swingXMax) { float m = 0.5f * (j.swingXMin + j.swingXMax); j.swingXMin = j.swingXMax = m; }
     if (j.swingZMin > j.swingZMax) { float m = 0.5f * (j.swingZMin + j.swingZMax); j.swingZMin = j.swingZMax = m; }
     if (j.twistMin > j.twistMax)   { float m = 0.5f * (j.twistMin + j.twistMax);   j.twistMin = j.twistMax = m; }
+    j.softXMin = j.swingXMin;
+    j.softXMax = j.swingXMax;
+    j.softZMin = j.swingZMin;
+    j.softZMax = j.swingZMax;
+    j.softTwistMin = j.twistMin;
+    j.softTwistMax = j.twistMax;
+    j.elasticStiffness = 0.f;
+    j.elasticMaxTorque = 0.f;
+    j.shoulderCouple = false;
 
     // Measure any extreme initial animation pose overshoot so initial frames gently relax.
     Quat qJA = quatMul(p.q, j.qParentRef);
@@ -496,7 +518,31 @@ inline void initJoint(Rig& rig, int idx, uint8_t parent, uint8_t child, Vec3 piv
     j.motorActive = false;
     j.lambdaPos = {};
     j.lambdaLimit = {};
+    j.lambdaElastic = {};
     j.lambdaMotor = {};
+}
+
+inline void setJointElasticity(Joint& j, float fracXLo, float fracXHi,
+                               float fracZLo, float fracZHi, float fracTw,
+                               float stiff, float maxTorq, bool couple = false) {
+    float midX = 0.5f * (j.swingXMin + j.swingXMax);
+    float spanX = j.swingXMax - j.swingXMin;
+    j.softXMin = fminf(j.swingXMin + fracXLo * spanX, midX);
+    j.softXMax = fmaxf(j.swingXMax - fracXHi * spanX, midX);
+
+    float midZ = 0.5f * (j.swingZMin + j.swingZMax);
+    float spanZ = j.swingZMax - j.swingZMin;
+    j.softZMin = fminf(j.swingZMin + fracZLo * spanZ, midZ);
+    j.softZMax = fmaxf(j.swingZMax - fracZHi * spanZ, midZ);
+
+    float midT = 0.5f * (j.twistMin + j.twistMax);
+    float spanT = j.twistMax - j.twistMin;
+    j.softTwistMin = fminf(j.twistMin + fracTw * spanT, midT);
+    j.softTwistMax = fmaxf(j.twistMax - fracTw * spanT, midT);
+
+    j.elasticStiffness = stiff;
+    j.elasticMaxTorque = maxTorq;
+    j.shoulderCouple = couple;
 }
 
 inline void addProbe(Rig& rig, int idx, uint8_t bodyId, Vec3 worldPos, float radius,
@@ -510,6 +556,8 @@ inline void addProbe(Rig& rig, int idx, uint8_t bodyId, Vec3 worldPos, float rad
     float fric = clampf(cfg.groundFriction * 0.01f, 0.f, 1.f);
     pr.muS = 0.55f + 0.45f * fric;
     pr.muD = 0.45f + 0.40f * fric;
+    pr.snagTimer = 0.f;
+    pr.detachTimer = 0.f;
     pr.localOffset = quatInvRotate(b.q, worldPos - b.x);
     pr.safePos = worldPos;
     pr.normal = {0.f, 1.f, 0.f};
@@ -622,6 +670,26 @@ inline bool initRigFromGraphicBones(Rig& rig, const RbConfig& cfg, uint32_t fall
     initJoint(rig, J_HIP_R,   B_PELVIS,  B_THIGH_R, bonePos[11], quatIdentity(), quatIdentity(), -98,  22, -16, 42, -30, 30, false, 0.48f, rig.seed, jv);
     initJoint(rig, J_KNEE_R,  B_THIGH_R, B_SHIN_R,  bonePos[3],  quatIdentity(), quatIdentity(),  -2, 124,  -3,  3,  -8,  8, true,  0.45f, rig.seed, jv);
     initJoint(rig, J_ANKLE_R, B_SHIN_R,  B_FOOT_R,  bonePos[1],  quatIdentity(), quatIdentity(), -26,  42, -16, 16, -14, 14, false, 0.58f, rig.seed, jv);
+
+    // Passive soft-tissue elasticity (tendons, ligaments, skin) in outer end-range of each joint.
+    setJointElasticity(rig.joints[J_SPINE_LOW], 0.10f, 0.14f, 0.15f, 0.15f, 0.15f, 18.f, 12.f);
+    setJointElasticity(rig.joints[J_SPINE_MID], 0.10f, 0.14f, 0.15f, 0.15f, 0.15f, 18.f, 12.f);
+    setJointElasticity(rig.joints[J_NECK],      0.16f, 0.16f, 0.16f, 0.16f, 0.18f,  6.f,  3.5f);
+    setJointElasticity(rig.joints[J_HEAD],      0.16f, 0.16f, 0.16f, 0.16f, 0.18f,  4.5f, 2.8f);
+
+    setJointElasticity(rig.joints[J_SHLDR_L],   0.22f, 0.16f, 0.18f, 0.12f, 0.24f, 20.f, 14.f, true);
+    setJointElasticity(rig.joints[J_SHLDR_R],   0.22f, 0.16f, 0.12f, 0.18f, 0.24f, 20.f, 14.f, true);
+    setJointElasticity(rig.joints[J_ELBOW_L],   0.022f, 0.16f, 0.00f, 0.00f, 0.24f, 12.f,  8.f);
+    setJointElasticity(rig.joints[J_ELBOW_R],   0.022f, 0.16f, 0.00f, 0.00f, 0.24f, 12.f,  8.f);
+    setJointElasticity(rig.joints[J_WRIST_L],   0.18f, 0.18f, 0.18f, 0.18f, 0.18f,  3.0f, 2.0f);
+    setJointElasticity(rig.joints[J_WRIST_R],   0.18f, 0.18f, 0.18f, 0.18f, 0.18f,  3.0f, 2.0f);
+
+    setJointElasticity(rig.joints[J_HIP_L],     0.16f, 0.04f, 0.18f, 0.10f, 0.20f, 18.f, 12.f);
+    setJointElasticity(rig.joints[J_HIP_R],     0.16f, 0.04f, 0.10f, 0.18f, 0.20f, 18.f, 12.f);
+    setJointElasticity(rig.joints[J_KNEE_L],    0.00f, 0.16f, 0.00f, 0.00f, 0.18f, 14.f,  9.f);
+    setJointElasticity(rig.joints[J_KNEE_R],    0.00f, 0.16f, 0.00f, 0.00f, 0.18f, 14.f,  9.f);
+    setJointElasticity(rig.joints[J_ANKLE_L],   0.16f, 0.16f, 0.18f, 0.18f, 0.18f,  5.f,  3.2f);
+    setJointElasticity(rig.joints[J_ANKLE_R],   0.16f, 0.16f, 0.18f, 0.18f, 0.18f,  5.f,  3.2f);
 
     // 6. Bind offsets so t=0 reproduces boneRot[0..22] identically, relaxing helper clavicle/lumbar offsets gradually.
     for (int g = 0; g < NUM_BONES; ++g) {
@@ -783,6 +851,13 @@ inline void applyHitSlotToRig(Rig& rig, const RbConfig& cfg, int nativePtIndex,
         rig.wokenFromSleep = true;
         rig.stopped = true;
         rig.accum = 0.f;
+        rig.hangTimer = 0.f;
+        rig.timeSinceCol = 0.f;
+        rig.grip.handBody = 0;
+        for (int p = 0; p < NUM_PROBES; ++p) {
+            rig.probes[p].snagTimer = 0.f;
+            rig.probes[p].detachTimer = 0.f;
+        }
     } else if (rig.wokenFromSleep && (rig.age - rig.lastWakeAge) > 1.0f) {
         rig.lastWakeAge = rig.age;
     }

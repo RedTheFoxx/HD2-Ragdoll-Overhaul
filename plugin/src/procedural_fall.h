@@ -6,10 +6,12 @@ inline void planFall(Rig& r, int chance) {
     a.variant=unsigned(rng.unit01()*3.f);
     a.dir=quatInvRotate(r.bodies[B_PELVIS].q,r.hitDir);
     unsigned pick=unsigned(100.f*rng.unit01());
-    bool head=r.hitZone==HIT_HEAD;
-    r.gesture=pick<16 ? STILL : head ? (pick<48 ? EXTEND : pick<76 ? FLEX : CLENCH)
-             : pick<39 ? ROLL : pick<61 ? DRAW : pick<76 ? CLENCH :
-               pick<85 ? FLEX : pick<91 ? EXTEND : CURL;
+    bool head=r.hitZone==HIT_HEAD, blast=r.hitZone==HIT_BLAST;
+    r.gesture=head ? (pick<40 ? STILL : pick<64 ? EXTEND : pick<84 ? CLENCH : FLEX)
+             : blast ? (pick<20 ? STILL : pick<42 ? CLUTCH : pick<62 ? CURL :
+                        pick<78 ? ROLL : pick<88 ? DRAW : pick<94 ? CLENCH : EXTEND)
+             : pick<8 ? STILL : pick<34 ? CLUTCH : pick<54 ? ROLL : pick<72 ? CURL :
+               pick<82 ? DRAW : pick<91 ? CLENCH : pick<96 ? FLEX : EXTEND;
     float height=r.bodies[B_THORAX].x.y-fminf(r.bodies[B_FOOT_L].x.y,r.bodies[B_FOOT_R].x.y);
     if (rng.unit01()*100.f>=chance || height<.86f || r.wokenFromSleep || r.inWater) return;
     a.duration=(head ? .19f : r.hitZone==HIT_BLAST ? .16f : .32f)+.12f*rng.unit01()+.04f*a.variant;

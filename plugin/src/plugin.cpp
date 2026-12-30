@@ -379,6 +379,13 @@ static bool initOrWakeRbRig(void* c, void* root, bool hasContext, bool isWake) {
             existing->rig.asleep = false;
             existing->rig.sleepAccum = 0.f;
             existing->rig.accum = 0.f;
+            existing->rig.hangTimer = 0.f;
+            existing->rig.timeSinceCol = 0.f;
+            existing->rig.grip.handBody = 0;
+            for (int p = 0; p < rb::NUM_PROBES; ++p) {
+                existing->rig.probes[p].snagTimer = 0.f;
+                existing->rig.probes[p].detachTimer = 0.f;
+            }
             existing->rig.stopped = true;
             existing->logFlags &= ~64u;
             consumeHitImpulsesForRb(c, existing);
@@ -1172,7 +1179,7 @@ extern "C" __declspec(dllexport) void __cdecl InitializeASI() {
     if (f != INVALID_HANDLE_VALUE) CloseHandle(f);
 
     cfg.mode = setting(L"Mode", 0, 0, 3);
-    logLine("HD2 Ragdoll Overhaul 4.5.2 | mode=%d", cfg.mode);
+    logLine("HD2 Ragdoll Overhaul 4.6.0 | mode=%d", cfg.mode);
     if (!cfg.mode) { logLine("disabled"); return; }
     if (uintptr_t(GetModuleHandleW(nullptr)) != 0x400000 || !matchesClient(file)) {
         logLine("inactive: unsupported executable");

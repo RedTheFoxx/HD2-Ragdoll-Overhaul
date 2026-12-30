@@ -126,7 +126,7 @@ inline void solveAngularConstraint3D(RigidBody& bA, RigidBody& bB, Vec3 rotFixB,
     applyAngularImpulsePair(bA, bB, tau);
 }
 
-inline void solveJointLimits(Rig& rig, int jIdx, float h) {
+inline void solveJointLimits(Rig& rig, int jIdx, float h, bool applyElastic = true) {
     Joint& j = rig.joints[jIdx];
     RigidBody& bA = rig.bodies[j.parent];
     RigidBody& bB = rig.bodies[j.child];
@@ -140,8 +140,64 @@ inline void solveJointLimits(Rig& rig, int jIdx, float h) {
     swingTwistDecompose(qRel, {0.f, 1.f, 0.f}, qSwing, qTwist);
     Vec3 sw = quatToRotVec(qSwing);
     float tw = 2.f * atan2f(clampf(qTwist.y, -1.f, 1.f), clampf(qTwist.w, -1.f, 1.f));
-
     float slack = j.initSlack;
+
+    // Passive soft-tissue elastic recoil (tendons, ligaments, skin) in the outer end-range.
+    // Constant XPBD compliance across iterations ensures stability; when a core body is grounded,
+    // limb-to-core recoil rotates the limb without rolling the centerline torso spheres sideways.
+    if (applyElastic && !j.motorActive && j.elasticStiffness > 1.e-3f && j.elasticMaxTorque > 1.e-3f) {
+        float sxLo = j.softXMin - slack, sxHi = j.softXMax + slack;
+        float szLo = j.softZMin - slack, szHi = j.softZMax + slack;
+        float twLo = j.softTwistMin - slack, twHi = j.softTwistMax + slack;
+        if (j.shoulderCouple && slack < 0.02f) {
+            float overhead = (jIdx == J_SHLDR_L)
+                           ? fmaxf(0.f, -sw.z - 0.55f)
+                           : fmaxf(0.f,  sw.z - 0.55f);
+            float tighten = fminf(overhead * 0.22f, 0.16f);
+            sxLo = fminf(sxLo + tighten, sxHi - 0.10f);
+        }
+        float ex = clampf(sw.x, sxLo, sxHi);
+        float ez = clampf(sw.z, szLo, szHi);
+        float et = clampf(tw,   twLo, twHi);
+        if (fabsf(ex - sw.x) > 1.e-4f || fabsf(ez - sw.z) > 1.e-4f || fabsf(et - tw) > 1.e-4f) {
+            Quat qSwingEl = quatFromRotVec({ex, 0.f, ez});
+            Quat qTwistEl = quatFromAxisAngle({0.f, 1.f, 0.f}, et);
+            Quat qJB_el = quatMul(qJA, quatMul(qSwingEl, qTwistEl));
+            Vec3 rotFixEl = quatToRotVec(quatMul(qJB_el, quatConj(qJB)));
+            float c2 = lenSq(rotFixEl);
+            if (c2 > 1.e-10f) {
+                float c = sqrtf(c2);
+                Vec3 n = rotFixEl * (1.f / c);
+                bool anchorParent = (j.parent <= B_THORAX && bA.grounded);
+                float wA = anchorParent ? 0.f : generalizedInvInertia(bA.q, bA.invILocal, n);
+                float wB = generalizedInvInertia(bB.q, bB.invILocal, n);
+                float alphaEl = 1.f / (j.elasticStiffness * h * h);
+                float denom = wA + wB + alphaEl;
+                if (denom > 1.e-10f) {
+                    float dLam = (c - alphaEl * dot(n, j.lambdaElastic)) / denom;
+                    Vec3 newLam = limitVec(j.lambdaElastic + n * dLam, j.elasticMaxTorque * h * h);
+                    Vec3 tau = newLam - j.lambdaElastic;
+                    j.lambdaElastic = newLam;
+                    if (bB.invMass > 0.f) {
+                        Vec3 dThB = worldInvInertiaVec(bB.q, bB.invILocal, tau);
+                        bB.q = quatNormalize(quatMul(quatFromRotVec(dThB), bB.q));
+                    }
+                    if (!anchorParent && bA.invMass > 0.f) {
+                        Vec3 dThA = worldInvInertiaVec(bA.q, bA.invILocal, -tau);
+                        bA.q = quatNormalize(quatMul(quatFromRotVec(dThA), bA.q));
+                    }
+                    qJA = quatMul(bA.q, j.qParentRef);
+                    qJB = quatMul(bB.q, j.qChildRef);
+                    qRel = quatMul(quatConj(qJA), qJB);
+                    if (qRel.w < 0.f) qRel = {-qRel.x, -qRel.y, -qRel.z, -qRel.w};
+                    swingTwistDecompose(qRel, {0.f, 1.f, 0.f}, qSwing, qTwist);
+                    sw = quatToRotVec(qSwing);
+                    tw = 2.f * atan2f(clampf(qTwist.y, -1.f, 1.f), clampf(qTwist.w, -1.f, 1.f));
+                }
+            }
+        }
+    }
+
     float cx = clampf(sw.x, j.swingXMin - slack, j.swingXMax + slack);
     float cz = clampf(sw.z, j.swingZMin - slack, j.swingZMax + slack);
     float ct = clampf(tw, j.twistMin - slack, j.twistMax + slack);
@@ -298,21 +354,61 @@ inline void solveWorldContact(Rig& rig, int cIdx) {
             b.q = quatNormalize(quatMul(quatFromRotVec(dThT), b.q));
         }
     }
-    b.grounded = true;
+    if (c.normal.y > 0.55f) b.grounded = true;
 }
 
 inline void refreshWorldContacts(Rig& rig, const RbConfig& cfg,
-                                 WorldSweepFn sweep, void* ctx) {
+                                 WorldSweepFn sweep, void* ctx, float colDt) {
     rig.numContacts = 0;
     if (!sweep) return;
 
+    float dtCol = fmaxf(colDt, 1.f / 120.f);
     float baseBounce = clampf(cfg.reboundPercent * 0.0020f, 0.f, 0.25f);
+    float hangFric = (rig.hangTimer > 0.65f)
+                   ? (1.f - 0.95f * smoothStep((rig.hangTimer - 0.65f) / 0.80f))
+                   : 1.f;
+
+    auto emitContact = [&](const ProbeState& pr, Vec3 hitSafePos, Vec3 n, uint8_t mat, Vec3 curWorld) {
+        if (rig.numContacts >= MAX_CONTACTS) return;
+        float slopeFric = 0.55f + 0.45f * smoothStep((n.y - 0.25f) / 0.60f);
+        float limbFric = 1.f;
+        if (rig.age > 1.0f && rig.grip.handBody == 0) {
+            bool highArm = (pr.bodyId >= B_UARM_L && pr.bodyId <= B_HAND_R &&
+                            curWorld.y > rig.bodies[B_THORAX].x.y + 0.28f);
+            bool highLeg = (pr.bodyId >= B_THIGH_L && pr.bodyId <= B_FOOT_R &&
+                            curWorld.y > rig.bodies[B_PELVIS].x.y + 0.28f);
+            if (highArm || highLeg) limbFric = 0.25f;
+        }
+        float fricScale = slopeFric * hangFric * limbFric;
+        WorldContact& wc = rig.contacts[rig.numContacts++];
+        wc.bodyId = pr.bodyId;
+        wc.localAnchor = pr.localOffset;
+        wc.planePoint = hitSafePos;
+        wc.normal = n;
+        wc.restitution = baseBounce * materialBounceFactor(mat);
+        wc.muS = pr.muS * fricScale;
+        wc.muD = pr.muD * fricScale;
+        wc.lambdaN = 0.f;
+        wc.lambdaT = {};
+    };
+
     for (int pIdx = 0; pIdx < NUM_PROBES; ++pIdx) {
         ProbeState& pr = rig.probes[pIdx];
         const RigidBody& b = rig.bodies[pr.bodyId];
         Vec3 curWorld = b.x + quatRotate(b.q, pr.localOffset);
         if (!finiteVec(curWorld)) continue;
         if (!finiteVec(pr.safePos)) pr.safePos = curWorld;
+
+        if (pr.bodyId <= B_THORAX && rig.bodies[B_PELVIS].grounded) {
+            pr.detachTimer = 0.f;
+        }
+        if (pr.detachTimer > 0.f) {
+            pr.detachTimer = fmaxf(0.f, pr.detachTimer - dtCol);
+            pr.inContact = false;
+            pr.safePos = curWorld;
+            pr.snagTimer = 0.f;
+            continue;
+        }
 
         Vec3 start = pr.safePos;
         Vec3 delta = curWorld - start;
@@ -322,8 +418,9 @@ inline void refreshWorldContacts(Rig& rig, const RbConfig& cfg,
         // so static bodies never lose support planes between frames!
         bool canSlideTrack = (pr.inContact && finiteVec(pr.normal) &&
                               dot(delta, pr.normal) < 0.006f && lenSq(delta) < 0.04f * 0.04f);
-        if (lenSq(delta) < 0.004f * 0.004f && pr.inContact && finiteVec(pr.normal)) {
-            start = start + pr.normal * 0.004f;
+        if (lenSq(delta) < 0.004f * 0.004f && pr.inContact && finiteVec(pr.normal) &&
+            dot(delta, pr.normal) <= 0.0015f) {
+            start = curWorld + pr.normal * 0.004f;
             delta = -pr.normal * 0.016f;
             restingProbe = true;
         }
@@ -352,15 +449,67 @@ inline void refreshWorldContacts(Rig& rig, const RbConfig& cfg,
             rig.inWater = false;
         }
 
+        // Slide-and-confirm: prevent grazing sweeps from lagging safePos behind on ledges/walls.
+        WorldHit extraCornerHit{};
+        bool hasExtraCorner = false;
+        if (hit.hit && !hit.water && !restingProbe &&
+            finiteVec(hit.safePos) && finiteVec(hit.normal) && lenSq(hit.normal) > 0.5f) {
+            Vec3 n0 = normalizeSafe(hit.normal, {0.f, 1.f, 0.f});
+            Vec3 off0 = curWorld - hit.safePos;
+            Vec3 tang0 = off0 - n0 * dot(off0, n0);
+            float tangSq0 = lenSq(tang0);
+            if (tangSq0 > 0.006f * 0.006f && tangSq0 < 0.25f * 0.25f) {
+                WorldHit slideHit = sweep(ctx, hit.safePos + n0 * 0.002f, tang0, pr.radius, false);
+                if (slideHit.hit && finiteVec(slideHit.safePos) && finiteVec(slideHit.normal) &&
+                    lenSq(slideHit.normal) > 0.5f) {
+                    extraCornerHit = slideHit;
+                    hasExtraCorner = true;
+                } else {
+                    Vec3 slidePos = hit.safePos + tang0;
+                    WorldHit confirm = sweep(ctx, slidePos + n0 * 0.004f, -n0 * 0.016f, pr.radius, false);
+                    if (confirm.hit && finiteVec(confirm.safePos) && finiteVec(confirm.normal) &&
+                        lenSq(confirm.normal) > 0.5f) {
+                        hit = confirm;
+                    } else {
+                        hit = sweep(ctx, slidePos, curWorld - slidePos, pr.radius, pr.checkWater);
+                        if (hit.hit && hit.water && pr.checkWater) {
+                            hitWaterSurface = true;
+                            rig.inWater = true;
+                            rig.waterSurfaceY = hit.safePos.y;
+                            hit = sweep(ctx, slidePos, curWorld - slidePos, pr.radius, false);
+                        }
+                    }
+                }
+            }
+        }
+
         if (hit.hit && finiteVec(hit.safePos) && finiteVec(hit.normal) && lenSq(hit.normal) > 0.5f) {
             Vec3 n = normalizeSafe(hit.normal, {0.f, 1.f, 0.f});
-            float depthVsSafe = dot(curWorld - hit.safePos, n);
-            if (depthVsSafe < -0.24f) {
+            Vec3 off = curWorld - hit.safePos;
+            float depthVsSafe = dot(off, n);
+            float tangSq = lenSq(off - n * depthVsSafe);
+            if (depthVsSafe < -0.24f || lenSq(off) > 0.24f * 0.24f) {
                 // Deep mesh tunneling from external teleport/door: do not catapult, reset safePos cleanly.
                 pr.inContact = false;
                 pr.safePos = curWorld;
+                pr.snagTimer = 0.f;
                 continue;
             }
+            bool isSnagged = (rig.grip.handBody != pr.bodyId) &&
+                             (depthVsSafe < -0.035f || tangSq > 0.06f * 0.06f);
+            if (isSnagged) {
+                pr.snagTimer += dtCol;
+                if (pr.snagTimer >= 0.45f && (pr.bodyId >= B_NECK || n.y <= 0.55f)) {
+                    if (pr.bodyId >= B_NECK) pr.detachTimer = 0.35f;
+                    pr.inContact = false;
+                    pr.safePos = curWorld;
+                    pr.snagTimer = 0.f;
+                    continue;
+                }
+            } else {
+                pr.snagTimer = fmaxf(0.f, pr.snagTimer - 2.f * dtCol);
+            }
+
             pr.inContact = true;
             pr.normal = n;
             pr.safePos = hit.safePos;
@@ -371,21 +520,18 @@ inline void refreshWorldContacts(Rig& rig, const RbConfig& cfg,
                 if (dot(vPt, n) < -2.7f) rig.pendingThud = true;
             }
 
-            if (rig.numContacts < MAX_CONTACTS) {
-                WorldContact& wc = rig.contacts[rig.numContacts++];
-                wc.bodyId = pr.bodyId;
-                wc.localAnchor = pr.localOffset;
-                wc.planePoint = hit.safePos;
-                wc.normal = n;
-                wc.restitution = baseBounce * materialBounceFactor(hit.material);
-                wc.muS = pr.muS;
-                wc.muD = pr.muD;
-                wc.lambdaN = 0.f;
-                wc.lambdaT = {};
+            emitContact(pr, hit.safePos, n, hit.material, curWorld);
+            if (hasExtraCorner) {
+                Vec3 nc = normalizeSafe(extraCornerHit.normal, {0.f, 1.f, 0.f});
+                emitContact(pr, extraCornerHit.safePos, nc, extraCornerHit.material, curWorld);
+                if (lenSq(curWorld - extraCornerHit.safePos) <= 0.24f * 0.24f) {
+                    pr.safePos = extraCornerHit.safePos;
+                }
             }
         } else {
             pr.inContact = false;
             pr.safePos = curWorld;
+            pr.snagTimer = 0.f;
         }
         (void)hitWaterSurface;
     }
@@ -428,6 +574,7 @@ inline void stepRigidBodySubstep(Rig& rig, const RbConfig& cfg, float h, int hp,
         }
         rig.joints[j].lambdaPos = {};
         rig.joints[j].lambdaLimit = {};
+        rig.joints[j].lambdaElastic = {};
         rig.joints[j].lambdaMotor = {};
     }
     for (int p = 0; p < NUM_SELF_COLLISION_PAIRS; ++p) {
@@ -455,8 +602,10 @@ inline void stepRigidBodySubstep(Rig& rig, const RbConfig& cfg, float h, int hp,
     }
 
     // 4. Refresh world swept-sphere contacts against HD2 level geometry
+    rig.timeSinceCol += h;
     if (doCollision) {
-        refreshWorldContacts(rig, cfg, sweep, ctx);
+        refreshWorldContacts(rig, cfg, sweep, ctx, rig.timeSinceCol);
+        rig.timeSinceCol = 0.f;
     } else {
         for (int c = 0; c < rig.numContacts; ++c) {
             rig.contacts[c].lambdaN = 0.f;
@@ -485,7 +634,7 @@ inline void stepRigidBodySubstep(Rig& rig, const RbConfig& cfg, float h, int hp,
             solvePosConstraint3D(rig.bodies[jnt.parent], jnt.rParent,
                                  rig.bodies[jnt.child], jnt.rChild,
                                  0.f, jnt.lambdaPos, 0.f);
-            solveJointLimits(rig, j, h);
+            solveJointLimits(rig, j, h, true);
             solveJointMotor(rig, j, h);
         }
 
@@ -501,7 +650,7 @@ inline void stepRigidBodySubstep(Rig& rig, const RbConfig& cfg, float h, int hp,
     // Extra symmetric closure passes: lock angular limits first, then finish with 3 pure positional sweeps.
     for (int pass = 0; pass < 3; ++pass) {
         if (pass == 0) {
-            for (int j = 0; j < NUM_JOINTS; ++j) solveJointLimits(rig, j, h);
+            for (int j = 0; j < NUM_JOINTS; ++j) solveJointLimits(rig, j, h, false);
         }
         for (int idx = 0; idx < NUM_JOINTS; ++idx) {
             int j = (pass == 1) ? (NUM_JOINTS - 1 - idx) : idx;
@@ -565,13 +714,87 @@ inline void stepRigidBodySubstep(Rig& rig, const RbConfig& cfg, float h, int hp,
         }
     }
 
+    // 7a. Hang / snag detector: progressively slip and detach bodies clinging to walls, tables or ledges
+    bool pelvGr = rig.bodies[B_PELVIS].grounded;
+    bool abdGr  = rig.bodies[B_ABDOMEN].grounded;
+    bool thorGr = rig.bodies[B_THORAX].grounded;
+    float torsoDy = rig.bodies[B_THORAX].x.y - rig.bodies[B_PELVIS].x.y;
+    bool coreSupported = (pelvGr && (thorGr || torsoDy > -0.22f)) ||
+                         ((abdGr || thorGr) && fabsf(torsoDy) < 0.20f);
+    bool coreSlowFall = (rig.bodies[B_PELVIS].v.y > -1.2f) &&
+                        (rig.bodies[B_THORAX].v.y > -1.2f);
+    if (coreSupported || rig.inWater) {
+        rig.hangTimer = 0.f;
+    } else if (rig.numContacts > 0 && rig.grip.handBody == 0 && coreSlowFall) {
+        rig.hangTimer += h;
+    } else {
+        rig.hangTimer = fmaxf(0.f, rig.hangTimer - 2.f * h);
+    }
+    if (!coreSupported && rig.hangTimer >= 1.05f && rig.numContacts > 0) {
+        float nudgeDv = 3.2f * smoothStep((rig.hangTimer - 1.05f) / 0.45f) * h;
+        uint32_t nudgedMask = 0u;
+        Vec3 pelvPos = rig.bodies[B_PELVIS].x;
+        float fallbackAng = float(rig.pattern & 0xffu) * (2.f * PI_F / 256.f);
+        Vec3 fallbackDir{cosf(fallbackAng), 0.f, sinf(fallbackAng)};
+        for (int c = 0; c < rig.numContacts; ++c) {
+            const WorldContact& wc = rig.contacts[c];
+            RigidBody& b = rig.bodies[wc.bodyId];
+            Vec3 pt = b.x + quatRotate(b.q, wc.localAnchor);
+            if (pt.y < pelvPos.y - 0.10f) continue;
+            uint32_t bit = 1u << wc.bodyId;
+            if (nudgedMask & bit) continue;
+            nudgedMask |= bit;
+            Vec3 toPelvis{pelvPos.x - pt.x, 0.f, pelvPos.z - pt.z};
+            Vec3 dir{};
+            if (lenSq(toPelvis) > 1.e-4f) {
+                dir = normalizeSafe(toPelvis, fallbackDir);
+            } else {
+                Vec3 nh{wc.normal.x, 0.f, wc.normal.z};
+                if (lenSq(nh) > 1.e-4f) {
+                    dir = normalizeSafe(nh, fallbackDir);
+                } else {
+                    Vec3 away{b.x.x - pt.x, 0.f, b.x.z - pt.z};
+                    dir = (lenSq(away) > 1.e-4f) ? normalizeSafe(away, fallbackDir) : fallbackDir;
+                }
+            }
+            b.v = limitVec(b.v + dir * nudgeDv, 25.f);
+        }
+        if (rig.hangTimer >= 1.70f) {
+            bool anyDetached = false;
+            for (int pIdx = 0; pIdx < NUM_PROBES; ++pIdx) {
+                ProbeState& pr = rig.probes[pIdx];
+                if (!pr.inContact) continue;
+                const RigidBody& b = rig.bodies[pr.bodyId];
+                Vec3 curWorld = b.x + quatRotate(b.q, pr.localOffset);
+                bool elevTorsoLip = (pr.bodyId == B_THORAX || pr.bodyId == B_ABDOMEN) &&
+                                    (curWorld.y > pelvPos.y + 0.16f);
+                if (pr.bodyId >= B_NECK || pr.normal.y <= 0.55f || elevTorsoLip) {
+                    if (pr.bodyId >= B_NECK) pr.detachTimer = 0.45f;
+                    else if (elevTorsoLip) pr.detachTimer = 0.25f;
+                    pr.inContact = false;
+                    pr.snagTimer = 0.f;
+                    pr.safePos = curWorld;
+                    anyDetached = true;
+                }
+            }
+            if (anyDetached) {
+                rig.numContacts = 0;
+                rig.hangTimer = 0.45f;
+            }
+        }
+    }
+
     // 7b. Grounded / stacked rolling resistance so resting capsules stop rolling cleanly
     float rollBase = 5.5f + 6.0f * clampf(cfg.groundFriction * 0.01f, 0.f, 1.f);
     for (int i = 0; i < NUM_BODIES; ++i) {
         RigidBody& b = rig.bodies[i];
         if (!b.grounded && !b.selfTouched) continue;
         float rDamp = b.grounded ? rollBase : (rollBase * 0.45f);
-        if (lenSq(b.v) < 0.09f && lenSq(b.omega) < 2.25f) rDamp *= 2.2f;
+        if (rig.agonyActive) {
+            rDamp *= (i <= B_THORAX) ? 0.35f : 0.75f;
+        } else if (lenSq(b.v) < 0.09f && lenSq(b.omega) < 2.25f) {
+            rDamp *= 2.2f;
+        }
         b.omega = b.omega * clampf(1.f - rDamp * h, 0.25f, 1.f);
     }
 
@@ -597,7 +820,7 @@ inline void stepRigidBodySubstep(Rig& rig, const RbConfig& cfg, float h, int hp,
     // 8b. Post-solve fluid / cloth settling drag (bleeds XPBD position-derived energy after Step 6!)
     float linDrag = rig.inWater ? 3.6f : 0.16f;
     float angDrag = rig.inWater ? 4.6f : 0.45f;
-    if (!rig.inWater && rig.age > 1.2f && rig.numContacts >= 2) {
+    if (!rig.inWater && !rig.agonyActive && coreSupported && rig.age > 1.2f && rig.numContacts >= 2) {
         int grCnt = 0;
         bool quietEnough = true;
         for (int i = 0; i < NUM_BODIES; ++i) {
@@ -651,7 +874,7 @@ inline void stepRigidBodySubstep(Rig& rig, const RbConfig& cfg, float h, int hp,
             else       { if (as > maxExtAngSq) maxExtAngSq = as; }
             if (b.grounded) ++groundedBodies;
         }
-        if (groundedBodies >= 2 && maxLinSq < 0.08f * 0.08f &&
+        if (coreSupported && groundedBodies >= 2 && maxLinSq < 0.08f * 0.08f &&
             maxCoreAngSq < 0.24f * 0.24f && maxExtAngSq < 0.40f * 0.40f) {
             rig.sleepAccum += h;
             if (rig.sleepAccum >= 0.35f) putRigToSleep(rig);
@@ -659,7 +882,7 @@ inline void stepRigidBodySubstep(Rig& rig, const RbConfig& cfg, float h, int hp,
             rig.sleepAccum = fmaxf(0.f, rig.sleepAccum - 0.5f * h);
         }
     }
-    if (activeAge >= 8.5f) {
+    if (activeAge >= (coreSupported ? 8.5f : 14.0f)) {
         putRigToSleep(rig);
     }
 }

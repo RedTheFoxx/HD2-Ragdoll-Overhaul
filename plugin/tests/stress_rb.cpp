@@ -877,7 +877,7 @@ static void testProcedural() {
         assert(initRigFromGraphicBones(r,cfg,1,31337u*(z*10+d),z,dir,pos,rot,{}));
         planFall(r,100);
         assert(r.opening.active);
-        r.gesture=Gesture(d%7);
+        r.gesture=Gesture(d%8);
         Vec3 start{}; bool seen=false;
         for(int i=0;i<570;i++){
             advanceRigFrame(r,cfg,1.f/60.f,0,100,mockWorldSweep,&mw,1);
@@ -1015,10 +1015,444 @@ static void testLiesFlat() {
     puts("PASS corpse lies flat on its back and belly");
 }
 
+static void testJointElasticity() {
+    RbConfig cfg = defaultRbCfg();
+    cfg.reactionMode = 0;
+    cfg.euphoriaStrength = 0;
+    cfg.jointResistance = 0;
+    MockWorld mw{ENV_FLAT_GROUND, 0.f};
+    Vec3 pos[NUM_BONES]{};
+    Quat rot[NUM_BONES]{};
+    buildCanonicalSkeleton(pos, rot);
+
+    // 1. Mid-range deadband: joints placed inside their soft bounds have zero elastic multiplier.
+    {
+        Rig r{};
+        assert(initRigFromGraphicBones(r, cfg, 901, 1001u, HIT_HEAD, {0,0,1}, pos, rot, {}));
+        for (int j = 0; j < NUM_JOINTS; ++j) r.joints[j].initSlack = 0.f;
+        auto placeMid = [&](int jIdx, float sx, float sz, float tw) {
+            const Joint& j = r.joints[jIdx];
+            Quat qJA = quatMul(r.bodies[j.parent].q, j.qParentRef);
+            Quat qRel = quatMul(quatFromRotVec({sx, 0.f, sz}), quatFromAxisAngle({0.f, 1.f, 0.f}, tw));
+            r.bodies[j.child].q = quatNormalize(quatMul(quatMul(qJA, qRel), quatConj(j.qChildRef)));
+            r.bodies[j.child].x = r.bodies[j.parent].x + quatRotate(r.bodies[j.parent].q, j.rParent)
+                                - quatRotate(r.bodies[j.child].q, j.rChild);
+            r.bodies[j.child].v = {};
+            r.bodies[j.child].omega = {};
+        };
+        for (int i = 0; i < NUM_BODIES; ++i) { r.bodies[i].v = {}; r.bodies[i].omega = {}; }
+        placeMid(J_SHLDR_L, 0.3f, 0.f, 0.f);
+        placeMid(J_ELBOW_L, 0.6f, 0.f, 0.f);
+        placeMid(J_WRIST_L, 0.0f, 0.f, 0.f);
+        placeMid(J_HIP_L,  -0.3f, 0.f, 0.f);
+        placeMid(J_KNEE_L,  0.4f, 0.f, 0.f);
+        placeMid(J_ANKLE_L, 0.0f, 0.f, 0.f);
+        RbConfig zg = cfg;
+        zg.gravityPercent = 0;
+        zg.selfCollision = 0;
+        stepRigidBodySubstep(r, zg, 1.f / 120.f, 0, 100, false, nullptr, nullptr);
+        assert(lenSq(r.joints[J_SHLDR_L].lambdaElastic) == 0.f);
+        assert(lenSq(r.joints[J_ELBOW_L].lambdaElastic) == 0.f);
+        assert(lenSq(r.joints[J_HIP_L].lambdaElastic) == 0.f);
+    }
+
+    // 2. Elastic rebound test: drive left arm rapidly past shoulder backward/abduction soft zone
+    //    and confirm angular velocity reverses sign (elastic recoil) & settles off hard limit.
+    {
+        Rig r{};
+        assert(initRigFromGraphicBones(r, cfg, 902, 1002u, HIT_HEAD, {0,0,1}, pos, rot, {}));
+        for (int j = 0; j < NUM_JOINTS; ++j) r.joints[j].initSlack = 0.f;
+        // Put left arm past soft backward/abduction limit and fling backward (-X swing / -Z abduct).
+        const Joint& sh = r.joints[J_SHLDR_L];
+        Quat qJA = quatMul(r.bodies[sh.parent].q, sh.qParentRef);
+        Quat qTest = quatMul(quatFromRotVec({-0.52f, 0.f, -1.10f}), quatIdentity());
+        Quat qJB = quatMul(qJA, qTest);
+        r.bodies[B_UARM_L].q = quatNormalize(quatMul(qJB, quatConj(sh.qChildRef)));
+        r.bodies[B_FARM_L].q = r.bodies[B_UARM_L].q;
+        r.bodies[B_HAND_L].q = r.bodies[B_UARM_L].q;
+        Vec3 armRight = quatRotate(qJA, {1.f, 0.f, 0.f});
+        r.bodies[B_UARM_L].omega = armRight * -6.0f;
+        r.bodies[B_FARM_L].omega = armRight * -6.0f;
+        r.bodies[B_HAND_L].omega = armRight * -6.0f;
+
+        bool sawRebound = false;
+        float minRelW = 0.f, maxRelW = -100.f;
+        float finalSwingX = 0.f;
+        for (int f = 0; f < 180; ++f) {
+            stepRigidBodySubstep(r, cfg, 1.f / 120.f, 0, 100, true, mockWorldSweep, &mw);
+            checkRigSanity(r, 0.045f);
+            float relW = dot(r.bodies[B_UARM_L].omega - r.bodies[B_THORAX].omega,
+                             quatRotate(quatMul(r.bodies[B_THORAX].q, sh.qParentRef), {1.f, 0.f, 0.f}));
+            if (relW < minRelW) minRelW = relW;
+            if (relW > maxRelW) maxRelW = relW;
+            if (minRelW < -1.0f && relW > 0.35f) sawRebound = true;
+            if (f == 179) {
+                Quat qRel = quatMul(quatConj(quatMul(r.bodies[sh.parent].q, sh.qParentRef)),
+                                    quatMul(r.bodies[sh.child].q, sh.qChildRef));
+                Quat sw, tw;
+                swingTwistDecompose(qRel, {0.f, 1.f, 0.f}, sw, tw);
+                finalSwingX = quatToRotVec(sw).x;
+            }
+        }
+        assert(sawRebound);
+        assert(finalSwingX > sh.swingXMin + 0.04f);
+    }
+
+    // 3. Settled ragdoll with full elasticity sleeps cleanly with finite limbs off extreme corners.
+    {
+        Rig r{};
+        assert(initRigFromGraphicBones(r, cfg, 903, 1003u, HIT_TORSO, {0,0,1}, pos, rot, {0.f, 0.f, 1.5f}));
+        for (int f = 0; f < 420; ++f) {
+            advanceRigFrame(r, cfg, 1.f / 60.f, 0, 100, mockWorldSweep, &mw, 1);
+            checkRigSanity(r, 0.045f);
+        }
+        assert(r.asleep);
+    }
+
+    std::printf("PASS passive soft-tissue joint elasticity (deadband, elastic rebound, clean settle)\n");
+}
+
+static void testAgonyVarietyAndGestures() {
+    RbConfig cfg = defaultRbCfg();
+    cfg.reactionMode = 3;
+    cfg.reactionMs = 5200;
+    cfg.reactionStrength = 90;
+    cfg.gravityPercent = 135;
+    cfg.groundFriction = 85;
+    MockWorld mw{ENV_FLAT_GROUND, 0.f};
+
+    auto makeLying = [&](uint32_t seed, uint8_t hitZone, float face, Gesture g) {
+        Vec3 pos[NUM_BONES]{};
+        Quat rot[NUM_BONES]{};
+        buildCanonicalSkeleton(pos, rot);
+        Quat lay = quatFromAxisAngle({1.f, 0.f, 0.f}, -0.5f * PI_F * face);
+        for (int i = 0; i < NUM_BONES; ++i) {
+            pos[i] = quatRotate(lay, pos[i]) + Vec3{0.f, 0.28f, 0.f};
+            rot[i] = lay;
+        }
+        Rig r{};
+        assert(initRigFromGraphicBones(r, cfg, seed, seed, hitZone, {0, 0, 1}, pos, rot, {}));
+        r.gesture = g;
+        r.landed = 0.01f;
+        r.lastSupport = 0.01f;
+        return r;
+    };
+
+    // 1. CLUTCH vs STILL across Torso, Arm, and Leg hits
+    auto measureMinHandDist = [&](uint8_t hitZone, int handBody, int targetBody, Gesture g) {
+        Rig r = makeLying(2100u + uint32_t(hitZone), hitZone, 1.f, g);
+        float minD = 999.f;
+        for (int f = 0; f < 360; ++f) {
+            advanceRigFrame(r, cfg, 1.f / 60.f, 0, 100, mockWorldSweep, &mw, 1);
+            checkRigSanity(r, 0.045f);
+            float d = len(r.bodies[handBody].x - r.bodies[targetBody].x);
+            if (f >= 55 && d < minD) minD = d;
+        }
+        return minD;
+    };
+    float torsoClutch = measureMinHandDist(HIT_TORSO, B_HAND_R, B_THORAX, CLUTCH);
+    float torsoStill  = measureMinHandDist(HIT_TORSO, B_HAND_R, B_THORAX, STILL);
+    float armClutch   = measureMinHandDist(HIT_ARM_A, B_HAND_R, B_UARM_L, CLUTCH);
+    float armStill    = measureMinHandDist(HIT_ARM_A, B_HAND_R, B_UARM_L, STILL);
+    float legClutch   = measureMinHandDist(HIT_LEG_B, B_HAND_R, B_THIGH_R, CLUTCH);
+    float legStill    = measureMinHandDist(HIT_LEG_B, B_HAND_R, B_THIGH_R, STILL);
+    assert(torsoClutch < torsoStill - 0.05f);
+    assert(armClutch < armStill - 0.05f);
+    assert(legClutch < legStill - 0.05f);
+
+    // 2. ROLL achieves pronounced torso turn from both supine (+1) and prone (-1)
+    for (float face : {1.f, -1.f}) {
+        Rig r = makeLying(face > 0.f ? 2201u : 2202u, HIT_TORSO, face, ROLL);
+        Vec3 startFwd = normalizeSafe(quatRotate(r.bodies[B_THORAX].q, {0, 0, 1}), {0, 0, 1});
+        float minDot = 1.f;
+        for (int f = 0; f < 420; ++f) {
+            advanceRigFrame(r, cfg, 1.f / 60.f, 0, 100, mockWorldSweep, &mw, 1);
+            checkRigSanity(r, 0.045f);
+            if (r.reacted) {
+                Vec3 fwd = normalizeSafe(quatRotate(r.bodies[B_THORAX].q, {0, 0, 1}), {0, 0, 1});
+                minDot = fminf(minDot, dot(startFwd, fwd));
+            }
+        }
+        assert(minDot < 0.0f);
+    }
+
+    // 3. CURL achieves simultaneous spine + hip + knee flexion
+    {
+        Rig r = makeLying(2301u, HIT_TORSO, 1.f, CURL);
+        float maxSpineX = 0.f, minHipX = 0.f, maxKneeX = 0.f;
+        for (int f = 0; f < 300; ++f) {
+            advanceRigFrame(r, cfg, 1.f / 60.f, 0, 100, mockWorldSweep, &mw, 1);
+            checkRigSanity(r, 0.045f);
+            auto swingXOf = [&](int jIdx) {
+                const Joint& j = r.joints[jIdx];
+                Quat qr = quatMul(quatConj(quatMul(r.bodies[j.parent].q, j.qParentRef)),
+                                  quatMul(r.bodies[j.child].q, j.qChildRef));
+                Quat sw, tw;
+                swingTwistDecompose(qr, {0.f, 1.f, 0.f}, sw, tw);
+                return quatToRotVec(sw).x;
+            };
+            maxSpineX = fmaxf(maxSpineX, swingXOf(J_SPINE_LOW) + swingXOf(J_SPINE_MID));
+            minHipX = fminf(minHipX, swingXOf(J_HIP_L));
+            maxKneeX = fmaxf(maxKneeX, swingXOf(J_KNEE_L));
+        }
+        assert(maxSpineX > 0.28f && minHipX < -0.65f && maxKneeX > 1.10f);
+    }
+
+    // 4. All 8 gestures settle cleanly to asleep within the simulation window
+    for (int g = 0; g < 8; ++g) {
+        Rig r = makeLying(2400u + uint32_t(g), HIT_TORSO, 1.f, Gesture(g));
+        for (int f = 0; f < 570; ++f) {
+            advanceRigFrame(r, cfg, 1.f / 60.f, 0, 100, mockWorldSweep, &mw, 1);
+            checkRigSanity(r, 0.045f);
+        }
+        assert(r.asleep);
+    }
+
+    std::printf("PASS agony variety (CLUTCH torso/arm/leg, supine/prone ROLL, fetal CURL, all 8 gestures settle)\n");
+}
+
+static void testSurfaceReleaseAndDetach() {
+    auto checkPlaneHit = [](Vec3 start, Vec3 end, float radius, Vec3 n, float d, uint8_t mat, WorldHit& best, float& bestT) {
+        n = normalizeSafe(n, {0.f, 1.f, 0.f});
+        float sDist = dot(start, n) - (d + radius);
+        float eDist = dot(end, n) - (d + radius);
+        if (eDist < 0.f) {
+            float tHit = (sDist > 0.f && (sDist - eDist) > 1.e-6f)
+                       ? clampf(sDist / (sDist - eDist), 0.f, 1.f)
+                       : 0.f;
+            if (tHit <= bestT) {
+                Vec3 hp = lerpVec(start, end, tHit);
+                float dFix = dot(hp, n) - (d + radius);
+                if (dFix < 0.f) hp -= n * dFix;
+                best = {true, false, mat, hp + n * 0.001f, n};
+                bestT = tHit;
+            }
+        }
+    };
+
+    // 1. Table-edge propped corpse (matching screenshot: hands/forearms on tabletop, chest at lip, pelvis in air, feet on floor)
+    {
+        auto tableSweep = [&](Vec3 start, Vec3 delta, float radius) {
+            Vec3 end = start + delta;
+            WorldHit best{false, false, 21, end, {0.f, 1.f, 0.f}};
+            float bestT = 2.f;
+            checkPlaneHit(start, end, radius, {0.f, 1.f, 0.f}, 0.f, 21, best, bestT);
+            // Tabletop at y = 0.85, z in [0.18, 1.20]
+            if (end.z >= 0.18f - radius && end.z <= 1.20f + radius && start.y >= 0.80f) {
+                checkPlaneHit(start, end, radius, {0.f, 1.f, 0.f}, 0.85f, 15, best, bestT);
+            }
+            // Front apron at z = 0.18, y in [0.70, 0.85]
+            if (end.y >= 0.70f - radius && end.y <= 0.85f + radius && start.z <= 0.24f) {
+                checkPlaneHit(start, end, radius, {0.f, 0.f, -1.f}, -0.18f, 15, best, bestT);
+            }
+            return best;
+        };
+        auto sweepFn = [](void* ctx, Vec3 start, Vec3 delta, float radius, bool) -> WorldHit {
+            return (*static_cast<decltype(tableSweep)*>(ctx))(start, delta, radius);
+        };
+        RbConfig exprCfg{135, 10, 85, 100, 55, 55, 45, 85, 2400, 55, 650, 95, 900, 95, 85, 90, 440, 1, 3, 90, 5200, 90};
+        Vec3 pos[NUM_BONES]{};
+        Quat rot[NUM_BONES]{};
+        buildCanonicalSkeleton(pos, rot, 0.f, 0.85f, 0.22f);
+        // Extend hands/forearms onto the tabletop at y=0.89, z=0.35; chest near lip z=0.14; pelvis suspended around y=0.50
+        for (int g = 0; g < NUM_BONES; ++g) pos[g].y += 0.02f;
+        pos[21] = {-0.26f, 0.90f, 0.34f};
+        pos[20] = { 0.36f, 0.90f, 0.36f};
+        pos[19] = {-0.24f, 0.92f, 0.22f};
+        pos[18] = { 0.26f, 0.92f, 0.22f};
+        Rig rig{};
+        assert(initRigFromGraphicBones(rig, exprCfg, 3001, 3001u, HIT_TORSO, {0.f, 0.f, 1.f}, pos, rot, {0.f, 0.f, 0.3f}));
+        for (int f = 0; f < 480; ++f) {
+            advanceRigFrame(rig, exprCfg, 1.f / 60.f, 0, 100, sweepFn, &tableSweep, 1);
+            checkRigSanity(rig, 0.05f);
+        }
+        assert(rig.bodies[B_PELVIS].x.y < 0.30f && rig.bodies[B_THORAX].x.y < 0.35f && rig.asleep);
+    }
+
+    // 2. Vertical wall lean/slide: standing against wall z = 0.16, slides down to floor y = 0
+    {
+        auto wallSweep = [&](Vec3 start, Vec3 delta, float radius) {
+            Vec3 end = start + delta;
+            WorldHit best{false, false, 21, end, {0.f, 1.f, 0.f}};
+            float bestT = 2.f;
+            checkPlaneHit(start, end, radius, {0.f, 1.f, 0.f}, 0.f, 21, best, bestT);
+            if (start.z <= 0.22f) {
+                checkPlaneHit(start, end, radius, {0.f, 0.f, -1.f}, -0.16f, 15, best, bestT);
+            }
+            return best;
+        };
+        auto sweepFn = [](void* ctx, Vec3 start, Vec3 delta, float radius, bool) -> WorldHit {
+            return (*static_cast<decltype(wallSweep)*>(ctx))(start, delta, radius);
+        };
+        RbConfig cfg = defaultRbCfg();
+        Vec3 pos[NUM_BONES]{};
+        Quat rot[NUM_BONES]{};
+        buildCanonicalSkeleton(pos, rot);
+        Rig rig{};
+        assert(initRigFromGraphicBones(rig, cfg, 3002, 3002u, HIT_TORSO, {0.f, 0.f, 1.f}, pos, rot, {0.f, 0.f, 1.2f}));
+        for (int f = 0; f < 360; ++f) {
+            advanceRigFrame(rig, cfg, 1.f / 60.f, 0, 100, sweepFn, &wallSweep, 1);
+            checkRigSanity(rig, 0.05f);
+        }
+        assert(rig.bodies[B_PELVIS].x.y < 0.30f && rig.asleep);
+    }
+
+    // 3. Elevated ledge hang release: hands/forearms on ledge y = 1.65, z in [0.20, 1.20]; pelvis hangs in open air
+    {
+        auto ledgeSweep = [&](Vec3 start, Vec3 delta, float radius) {
+            Vec3 end = start + delta;
+            WorldHit best{false, false, 21, end, {0.f, 1.f, 0.f}};
+            float bestT = 2.f;
+            checkPlaneHit(start, end, radius, {0.f, 1.f, 0.f}, 0.f, 21, best, bestT);
+            if (end.z >= 0.20f - radius && end.z <= 1.20f + radius && start.y >= 1.60f) {
+                checkPlaneHit(start, end, radius, {0.f, 1.f, 0.f}, 1.65f, 15, best, bestT);
+            }
+            if (end.y < 1.65f && end.y > 1.45f && start.z <= 0.25f) {
+                checkPlaneHit(start, end, radius, {0.f, 0.f, -1.f}, -0.20f, 15, best, bestT);
+            }
+            return best;
+        };
+        auto sweepFn = [](void* ctx, Vec3 start, Vec3 delta, float radius, bool) -> WorldHit {
+            return (*static_cast<decltype(ledgeSweep)*>(ctx))(start, delta, radius);
+        };
+        RbConfig cfg = defaultRbCfg();
+        cfg.gripStrength = 100;
+        cfg.gripMs = 700;
+        Vec3 pos[NUM_BONES]{};
+        Quat rot[NUM_BONES]{};
+        buildCanonicalSkeleton(pos, rot);
+        for (int g = 0; g < NUM_BONES; ++g) pos[g].y += 0.48f;
+        pos[21] = {-0.22f, 1.70f, 0.32f};
+        pos[20] = { 0.22f, 1.70f, 0.32f};
+        pos[19] = {-0.22f, 1.68f, 0.16f};
+        pos[18] = { 0.22f, 1.68f, 0.16f};
+        Rig rig{};
+        assert(initRigFromGraphicBones(rig, cfg, 3003, 3003u, HIT_TORSO, {0.f, 0.f, 1.f}, pos, rot, {}));
+        for (int f = 0; f < 360; ++f) {
+            advanceRigFrame(rig, cfg, 1.f / 60.f, 0, 100, sweepFn, &ledgeSweep, 1);
+            checkRigSanity(rig, 0.05f);
+        }
+        assert(rig.bodies[B_PELVIS].x.y < 0.30f && rig.asleep);
+    }
+
+    // 4. Snagged limb probe on thin railing/bar at z = 0.22, y in [1.10, 1.35]
+    {
+        auto railSweep = [&](Vec3 start, Vec3 delta, float radius) {
+            Vec3 end = start + delta;
+            WorldHit best{false, false, 21, end, {0.f, 1.f, 0.f}};
+            float bestT = 2.f;
+            checkPlaneHit(start, end, radius, {0.f, 1.f, 0.f}, 0.f, 21, best, bestT);
+            if (end.y >= 1.10f - radius && end.y <= 1.35f + radius) {
+                if (start.z >= 0.22f) {
+                    checkPlaneHit(start, end, radius, {0.f, 0.f, 1.f}, 0.22f, 15, best, bestT);
+                } else {
+                    checkPlaneHit(start, end, radius, {0.f, 0.f, -1.f}, -0.22f, 15, best, bestT);
+                }
+            }
+            return best;
+        };
+        auto sweepFn = [](void* ctx, Vec3 start, Vec3 delta, float radius, bool) -> WorldHit {
+            return (*static_cast<decltype(railSweep)*>(ctx))(start, delta, radius);
+        };
+        RbConfig cfg = defaultRbCfg();
+        Vec3 pos[NUM_BONES]{};
+        Quat rot[NUM_BONES]{};
+        buildCanonicalSkeleton(pos, rot);
+        for (int g = 0; g < NUM_BONES; ++g) pos[g].y += 0.25f;
+        Rig rig{};
+        assert(initRigFromGraphicBones(rig, cfg, 3004, 3004u, HIT_HEAD, {0.f, 0.f, -1.f}, pos, rot, {}));
+        // Trap left hand & forearm probes on the far side of the railing
+        for (int pIdx : {8, 9}) {
+            rig.probes[pIdx].inContact = true;
+            rig.probes[pIdx].normal = {0.f, 0.f, 1.f};
+            rig.probes[pIdx].safePos = {rig.bodies[rig.probes[pIdx].bodyId].x.x, 1.22f, 0.28f};
+        }
+        for (int f = 0; f < 360; ++f) {
+            advanceRigFrame(rig, cfg, 1.f / 60.f, 0, 100, sweepFn, &railSweep, 1);
+            checkRigSanity(rig, 0.05f);
+        }
+        assert(rig.bodies[B_PELVIS].x.y < 0.30f && rig.asleep);
+    }
+
+    // 5. Sliding off a ledge edge (no phantom infinite-plane hover)
+    {
+        auto edgeSweep = [&](Vec3 start, Vec3 delta, float radius) {
+            Vec3 end = start + delta;
+            WorldHit best{false, false, 21, end, {0.f, 1.f, 0.f}};
+            float bestT = 2.f;
+            checkPlaneHit(start, end, radius, {0.f, 1.f, 0.f}, 0.f, 21, best, bestT);
+            if (end.z <= 0.25f && start.y >= 1.0f + radius * 0.5f) {
+                checkPlaneHit(start, end, radius, {0.f, 1.f, 0.f}, 1.0f, 15, best, bestT);
+            } else if (start.z >= 0.25f && end.y < 1.0f + radius) {
+                checkPlaneHit(start, end, radius, {0.f, 0.f, 1.f}, 0.25f, 15, best, bestT);
+            }
+            return best;
+        };
+        auto sweepFn = [](void* ctx, Vec3 start, Vec3 delta, float radius, bool) -> WorldHit {
+            return (*static_cast<decltype(edgeSweep)*>(ctx))(start, delta, radius);
+        };
+        RbConfig cfg = defaultRbCfg();
+        Vec3 pos[NUM_BONES]{};
+        Quat rot[NUM_BONES]{};
+        buildCanonicalSkeleton(pos, rot);
+        Quat lay = quatFromAxisAngle({1.f, 0.f, 0.f}, -0.5f * PI_F);
+        for (int g = 0; g < NUM_BONES; ++g) {
+            pos[g] = quatRotate(lay, pos[g]) + Vec3{0.f, 1.15f, 1.15f};
+            rot[g] = lay;
+        }
+        Rig rig{};
+        assert(initRigFromGraphicBones(rig, cfg, 3005, 3005u, HIT_HEAD, {0.f, 0.f, 1.f}, pos, rot, {0.f, 0.f, 2.2f}));
+        for (int f = 0; f < 360; ++f) {
+            advanceRigFrame(rig, cfg, 1.f / 60.f, 0, 100, sweepFn, &edgeSweep, 1);
+            checkRigSanity(rig, 0.05f);
+        }
+        assert(rig.bodies[B_PELVIS].x.y < 0.30f && rig.asleep);
+    }
+
+    // 6. Steep 60-degree slope slide down to floor y = -1.5
+    {
+        float th = 60.f * DEG2RAD;
+        Vec3 slopeN{-sinf(th), cosf(th), 0.f};
+        auto slopeSweep = [&](Vec3 start, Vec3 delta, float radius) {
+            Vec3 end = start + delta;
+            WorldHit best{false, false, 21, end, {0.f, 1.f, 0.f}};
+            float bestT = 2.f;
+            checkPlaneHit(start, end, radius, {0.f, 1.f, 0.f}, -1.5f, 21, best, bestT);
+            checkPlaneHit(start, end, radius, slopeN, 0.f, 21, best, bestT);
+            return best;
+        };
+        auto sweepFn = [](void* ctx, Vec3 start, Vec3 delta, float radius, bool) -> WorldHit {
+            return (*static_cast<decltype(slopeSweep)*>(ctx))(start, delta, radius);
+        };
+        RbConfig cfg = defaultRbCfg();
+        cfg.groundFriction = 95;
+        Vec3 pos[NUM_BONES]{};
+        Quat rot[NUM_BONES]{};
+        buildCanonicalSkeleton(pos, rot);
+        Quat lay = quatFromAxisAngle({1.f, 0.f, 0.f}, -0.5f * PI_F);
+        for (int g = 0; g < NUM_BONES; ++g) {
+            pos[g] = quatRotate(lay, pos[g]) + Vec3{-0.45f, 0.35f, 0.f};
+            rot[g] = lay;
+        }
+        Rig rig{};
+        assert(initRigFromGraphicBones(rig, cfg, 3006, 3006u, HIT_HEAD, {0.f, -1.f, 0.f}, pos, rot, {}));
+        for (int f = 0; f < 360; ++f) {
+            advanceRigFrame(rig, cfg, 1.f / 60.f, 0, 100, sweepFn, &slopeSweep, 1);
+            checkRigSanity(rig, 0.05f);
+        }
+        assert(rig.bodies[B_PELVIS].x.y < -1.0f);
+    }
+
+    std::printf("PASS surface release & detach (table edge, wall, ledge hang, railing snag, edge slide, 60deg slope)\n");
+}
+
 int main() {
     testLiesFlat();
     testObstacles();
     testProcedural();
+    testJointElasticity();
+    testAgonyVarietyAndGestures();
+    testSurfaceReleaseAndDetach();
     testMath3D();
     testZeroPopSkinning();
     testMultiEnvPhysics();
