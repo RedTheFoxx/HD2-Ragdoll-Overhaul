@@ -24,14 +24,14 @@ sed -e 's/^Mode=.*/Mode=1/' -e 's/^Trace=.*/Trace=2/' -e 's/^Seed=.*/Seed=42/' \
   "config/$name.ini" >dist/profiles/observation.ini
 
 sed -e 's/^Mode=.*/Mode=3/' \
-    -e 's/^BodyVariation=.*/BodyVariation=55/' -e 's/^ArmVariation=.*/ArmVariation=45/' \
+    -e 's/^BodyVariation=.*/BodyVariation=65/' -e 's/^ArmVariation=.*/ArmVariation=60/' \
     -e 's/^JointVariety=.*/JointVariety=85/' -e 's/^GravityPercent=.*/GravityPercent=135/' \
-    -e 's/^HitForcePercent=.*/HitForcePercent=55/' -e 's/^GroundFriction=.*/GroundFriction=85/' \
+    -e 's/^HitForcePercent=.*/HitForcePercent=75/' -e 's/^GroundFriction=.*/GroundFriction=85/' \
     -e 's/^InertiaPercent=.*/InertiaPercent=100/' -e 's/^ReboundPercent=.*/ReboundPercent=10/' \
     -e 's/^RestDelayMs=.*/RestDelayMs=2400/' -e 's/^HandDrag=.*/HandDrag=45/' \
     -e 's/^HybridPercent=.*/HybridPercent=0/' -e 's/^HandoffPercent=.*/HandoffPercent=30/' \
-    -e 's/^MotionCarry=.*/MotionCarry=90/' -e 's/^JointResistance=.*/JointResistance=55/' \
-    -e 's/^RelaxMs=.*/RelaxMs=650/' -e 's/^GripStrength=.*/GripStrength=95/' \
+    -e 's/^MotionCarry=.*/MotionCarry=90/' -e 's/^JointResistance=.*/JointResistance=68/' \
+    -e 's/^RelaxMs=.*/RelaxMs=900/' -e 's/^GripStrength=.*/GripStrength=95/' \
     -e 's/^GripMs=.*/GripMs=900/' -e 's/^EuphoriaStrength=.*/EuphoriaStrength=95/' \
     -e 's/^StumbleStep=.*/StumbleStep=85/' -e 's/^BraceStrength=.*/BraceStrength=90/' \
     -e 's/^FootPlantMs=.*/FootPlantMs=440/' -e 's/^SelfCollision=.*/SelfCollision=1/' \

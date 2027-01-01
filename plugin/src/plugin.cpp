@@ -21,7 +21,7 @@ static rb::RbConfig rbCfg{125, 12, 80, 100, 65, 40, 35, 65, 1800, 45, 550,
                           80, 650, 80, 75, 85, 300, 1, 1, 65, 1600, 85};
 static volatile LONG started, busy, eligibleClips, skipLogs;
 static uint32_t sequence;
-static int openingPercent=65;
+static int openingPercent=0;
 static constexpr uintptr_t activateAddress = 0x7c6560, integrateAddress = 0x7c7e50;
 
 static void logLine(const char* fmt, ...) {
@@ -291,8 +291,10 @@ static void consumeHitImpulsesForRb(void* c, RbSlot* s) {
         for (int i = 0; i < 16; ++i) {
             if (slots[i] == pt) { ptIdx = i; break; }
         }
-        if (s->rig.hitZone == rb::HIT_UNKNOWN) {
-            if (dot(oldA, oldA) > 180.f * 180.f) s->rig.hitZone = rb::HIT_BLAST;
+        bool wasUnknown = (s->rig.hitZone == rb::HIT_UNKNOWN);
+        bool isBlast = (dot(oldA, oldA) > 180.f * 180.f) || (s->rig.hitZone == rb::HIT_BLAST);
+        if (wasUnknown) {
+            if (isBlast) s->rig.hitZone = rb::HIT_BLAST;
             else if (ptIdx == 3) s->rig.hitZone = rb::HIT_HEAD;
             else if (ptIdx == 5 || ptIdx == 6) s->rig.hitZone = rb::HIT_ARM_A;
             else if (ptIdx == 8 || ptIdx == 9) s->rig.hitZone = rb::HIT_ARM_B;
@@ -304,8 +306,38 @@ static void consumeHitImpulsesForRb(void* c, RbSlot* s) {
             if (s->rig.hitZone == rb::HIT_HEAD) s->rig.archetype = rb::ARCH_DROP;
             else if (s->rig.hitZone == rb::HIT_BLAST) s->rig.archetype = rb::ARCH_BLAST;
         }
-        s->rig.opening.active=false;
-        rb::applyHitSlotToRig(s->rig, rbCfg, ptIdx, {oldA.x, oldA.y, oldA.z}, rem);
+        isBlast = isBlast || (s->rig.hitZone == rb::HIT_BLAST);
+        // HD2 writes the initial fatal bullet impulse into C+0x68E0 at 0x7B341D, right after
+        // 0x7B2F58 (activated -> initOrWakeRbRig -> planFall). Keep the opening alive on Frame 1
+        // and only interrupt on genuinely subsequent shots or blasts.
+        bool initialFatalShot = s->rig.opening.active && !isBlast &&
+                                s->rig.opening.time <= 0.03f && s->rig.age == 0.f;
+        if (initialFatalShot) {
+            rb::Vec3 prevV[rb::NUM_BODIES]{};
+            rb::Vec3 prevW[rb::NUM_BODIES]{};
+            for (int i = 0; i < rb::NUM_BODIES; ++i) {
+                prevV[i] = s->rig.bodies[i].v;
+                prevW[i] = s->rig.bodies[i].omega;
+            }
+            rb::applyHitSlotToRig(s->rig, rbCfg, ptIdx, {oldA.x, oldA.y, oldA.z}, rem);
+            if (wasUnknown && s->rig.hitZone == rb::HIT_HEAD) {
+                rb::planFall(s->rig, openingPercent);
+            } else {
+                for (int i = 0; i < rb::NUM_BODIES; ++i) {
+                    s->rig.opening.v[i] = rb::limitVec(
+                        s->rig.opening.v[i] + (s->rig.bodies[i].v - prevV[i]) * 0.35f, 6.5f);
+                    s->rig.opening.w[i] = rb::limitVec(
+                        s->rig.opening.w[i] + (s->rig.bodies[i].omega - prevW[i]) * 0.35f, 10.f);
+                }
+            }
+        } else {
+            if (cfg.trace && s->rig.opening.active)
+                logLine("fall=%u opening_interrupt ran_ms=%u blast=%u",
+                        s->rig.id, unsigned(s->rig.opening.time * 1000.f + 0.5f),
+                        unsigned(isBlast));
+            s->rig.opening.active = false;
+            rb::applyHitSlotToRig(s->rig, rbCfg, ptIdx, {oldA.x, oldA.y, oldA.z}, rem);
+        }
         // Clear slot+0x00 so HD2's 0x7CDA70 can immediately reuse it on future hits/blasts.
         storeAt<void*>(entry, 0x00u, nullptr);
     }
@@ -430,19 +462,25 @@ static bool initOrWakeRbRig(void* c, void* root, bool hasContext, bool isWake) {
         return false;
     }
 
+    if (!isWake) rb::applyLiveFallAntiRepeat(s->rig);
     consumeHitImpulsesForRb(c, s);
     if (!isWake) rb::planFall(s->rig,openingPercent);
-    if (cfg.trace) logLine("fall=%u intro_ms=%u variant=%u ground=%u dir=%.2f,%.2f,%.2f",id,
-        unsigned(s->rig.opening.duration*1000),s->rig.opening.variant,unsigned(s->rig.gesture),
+    if (cfg.trace) logLine("fall=%u intro_ms=%u variant=%u choreo=%u stance=%u arms=%u ground=%u bouts=%u chain=%u,%u,%u,%u dir=%.2f,%.2f,%.2f",id,
+        unsigned(s->rig.opening.duration*1000),s->rig.opening.variant,
+        unsigned(s->rig.opening.choreo),unsigned(s->rig.opening.stance),
+        unsigned(s->rig.opening.armStyle),unsigned(s->rig.gesture),
+        unsigned(s->rig.agonyBouts),unsigned(s->rig.agonyChain[0]),unsigned(s->rig.agonyChain[1]),
+        unsigned(s->rig.agonyChain[2]),unsigned(s->rig.agonyChain[3]),
         s->rig.opening.dir.x,s->rig.opening.dir.y,s->rig.opening.dir.z);
     rb::syncNativeLandmarks(c, s->rig);
     storeAt<float>(c, 0x68d0u, 1.f);
     clearHybrid(c);
 
     if (cfg.trace) {
-        logLine("fall=%u solver=xpbd17 mode=%u seed=%u zone=%u arch=%u grav=%d",
+        logLine("fall=%u solver=xpbd17 mode=%u seed=%u zone=%u arch=%u style=%u grav=%d",
                 id, unsigned(readAt<uint16_t>(c, 0x6748u)), seed,
-                unsigned(s->rig.hitZone), unsigned(s->rig.archetype), rbCfg.gravityPercent);
+                unsigned(s->rig.hitZone), unsigned(s->rig.archetype),
+                unsigned(s->rig.fallStyle), rbCfg.gravityPercent);
         s->logFlags |= 1u;
         if (cfg.trace >= 2) logRbPose(s->rig, id, 0);
     }
@@ -801,11 +839,16 @@ static void __fastcall interpolating(void* c, void*, void* rootSeg, float alpha)
             if(!s->rig.asleep) for(const auto& other:rbSlots)
                 if(other.owner) scene.nearby.add(s->rig,other.rig);
             unsigned prior=s->rig.opening.blocked;
+            bool wasOpening=s->rig.opening.active;
             rb::advanceRigFrame(s->rig, rbCfg, dtSec, hp.current, hp.maximum,
                                 combinedSweep, &scene, nActive);
             if(cfg.trace && prior!=s->rig.opening.blocked)
                 logLine("fall=%u blocked=%u guided=%u",s->rig.id,s->rig.opening.blocked,
                         unsigned(s->rig.opening.guided));
+            if(cfg.trace && wasOpening && !s->rig.opening.active)
+                logLine("fall=%u opening_end ran_ms=%u blocked=%u wall=%u",
+                        s->rig.id, unsigned(s->rig.opening.time * 1000.f + 0.5f),
+                        s->rig.opening.blocked, unsigned(s->rig.opening.hasWall));
 
             if (s->rig.pendingThud && !s->rig.thudPlayed) {
                 s->rig.pendingThud = false;
@@ -1201,7 +1244,7 @@ extern "C" __declspec(dllexport) void __cdecl InitializeASI() {
 
     // Mode 3 never requests a prerecorded death clip.
     opt.hybrid = cfg.mode==3 ? 0 : setting(L"HybridPercent", 0, 0, 100);
-    openingPercent = setting(L"ProceduralPercent",65,0,100);
+    openingPercent = setting(L"ProceduralPercent",0,0,100);
     opt.handoff = setting(L"HandoffPercent", 32, 20, 85);
     opt.carry = setting(L"MotionCarry", 85, 0, 100);
     opt.resistance = setting(L"JointResistance", 45, 0, 100);
@@ -1226,8 +1269,8 @@ extern "C" __declspec(dllexport) void __cdecl InitializeASI() {
         opt.reactions, opt.strength, opt.reactionMs, opt.carry
     };
 
-    logLine("hybrid=%d handoff=%d carry=%d resistance=%d relax_ms=%d grip=%d hold_ms=%d reaction=%d strength=%d duration_ms=%d joints=%d euphoria=%d foot_ms=%d stumble=%d brace=%d selfcol=%d",
-            opt.hybrid, opt.handoff, opt.carry, opt.resistance, opt.relaxMs, opt.grip, opt.holdMs,
+    logLine("proc=%d hybrid=%d handoff=%d carry=%d resistance=%d relax_ms=%d grip=%d hold_ms=%d reaction=%d strength=%d duration_ms=%d joints=%d euphoria=%d foot_ms=%d stumble=%d brace=%d selfcol=%d",
+            openingPercent, opt.hybrid, opt.handoff, opt.carry, opt.resistance, opt.relaxMs, opt.grip, opt.holdMs,
             opt.reactions, opt.strength, opt.reactionMs, opt.jointVariety, opt.euphoria,
             opt.footPlantMs, rbCfg.stumbleStep, rbCfg.braceStrength, rbCfg.selfCollision);
     logLine("SHA256 OK | body=%d arms=%d rebound=%d delay_ms=%d hand_drag=%d seed=%d trace=%d inertia=%d grav=%d hit=%d fric=%d",

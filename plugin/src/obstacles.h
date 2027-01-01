@@ -70,8 +70,14 @@ inline void yieldToContacts(Rig& r) {
             float inward=-dot(cross(correction,point-pivot),c.normal);
             if(inward>.004f) {
                 float keep=1.f-smoothStep((inward-.004f)/.055f);
-                j.motorMaxTorque=fminf(j.motorMaxTorque,keep*80.f);
-                if(keep<.01f) j.motorActive=false;
+                if(r.agonyActive && c.normal.y>.65f && r.gesture!=SIGH && r.gesture!=SPRAWL) {
+                    // During active ground agony, allow realistic floor leverage instead of disabling limbs.
+                    keep=fmaxf(keep,.50f);
+                    j.motorMaxTorque=fminf(j.motorMaxTorque,fmaxf(keep*160.f,j.motorMaxTorque*.55f));
+                } else {
+                    j.motorMaxTorque=fminf(j.motorMaxTorque,keep*80.f);
+                    if(keep<.01f) j.motorActive=false;
+                }
             }
         }
     }

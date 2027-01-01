@@ -921,6 +921,38 @@ for frm in range(150):
 assert len(blood_calls) == 1
 print('PASS Mode=3 native blood pool spawn via real 0x7B3C20 on settle (synced torso normal, c+0x6740=1, no duplicate on wake)')
 
+# Verify initial fatal shot and mid-fall 2nd shot both consume cleanly into live XPBD and settle asleep
+reset_frames_23(0.0)
+s.put(s.obj + 0x6844, 'I', 0)
+s.put(s.obj + 0x6744, 'I', 0)
+s.put(s.obj + 0x6910, '3B', 0, 0, 0)
+s.put(s.obj + 0x6914, 'i', -1)
+s.put(s.obj + 0x63d0, '3f', 0.0, 0.0, 0.0)
+s.write(imp_buf, bytes(0x180))
+s.write(imp2_buf, bytes(0x60))
+invoke(select_call, 'IIIII', 8, vec_buf, 0, 0, 0)
+# Initial fatal bullet written by 0x7B341D right after 0x7B2F58
+s.put(imp_buf, 'I', pts[2])
+s.put(imp_buf+0x10, '3f', 18.0, 20.0, 35.0)
+s.put(imp_buf+0x20, 'ff', 0.25, 0.25)
+for _ in range(12):
+    invoke(interp, 'If', s.word(s.obj+0x68b4), 0.5)
+    invoke(apply_model, 'If', s.word(s.obj+0x68b4), 1.0)
+assert s.word(imp_buf) == 0
+# Mid-fall follow-up bullet is consumed cleanly into live XPBD
+s.put(imp_buf, 'I', pts[2])
+s.put(imp_buf+0x10, '3f', -55.0, 10.0, -45.0)
+s.put(imp_buf+0x20, 'ff', 0.20, 0.20)
+for _ in range(600):
+    invoke(interp, 'If', s.word(s.obj+0x68b4), 0.5)
+    invoke(apply_model, 'If', s.word(s.obj+0x68b4), 1.0)
+    if s.get(s.obj+0x68d0, 'f')[0] == 0.0:
+        break
+assert s.word(imp_buf) == 0
+py_after_2nd = s.get(pts[0]+0x30, '3f')[1]
+assert 0.05 <= py_after_2nd <= 0.28 and s.get(s.obj+0x68d0, 'f')[0] == 0.0
+print(f'PASS Mode=3 live XPBD consumes initial + mid-fall 2nd bullet cleanly to settled pose (y={py_after_2nd:.3f})')
+
 # Verify static geometry hit + self-mount skip regression (HD2_SabreSquadron.RPT second-kill crash)
 static_bsp = 0x248000
 dyn_frame = 0x248200

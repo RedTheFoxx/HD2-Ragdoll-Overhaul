@@ -19,6 +19,7 @@ PASS heavy gravity -16.65, torso core mass, 15% dead-thud rebound, and ground fr
 PASS hit-zone Euphoria divergence via real 0x74EC68 (head limp, torso clutch/brace/flail, leg buckle)
 PASS live XPBD native segment origins and interpolation caches
 PASS Mode=3 native blood pool spawn via real 0x7B3C20 on settle (synced torso normal, c+0x6740=1, no duplicate on wake)
+PASS Mode=3 live XPBD consumes initial + mid-fall 2nd bullet cleanly to settled pose (y=0.130)
 PASS static hit (flags=0x22000005) with c+0x6304&0x10 does not dereference BSP ptr; dynamic mount skip honors 0x40
 PASS all three release paths discard the old rig before address reuse
 PASS Mode=3 native clip bypass (strips base death clips at 0x74EC68 & 0x7A7AC7, preserves vehicle mode=2)
@@ -27,22 +28,30 @@ PASS 192000 synthetic frames, Euphoria hit-zones, elbow torque, joint limits, gr
 lying supine axis height: pelvis 0.121 belly 0.091 chest 0.126 thigh 0.123 calf 0.084
 lying prone axis height: pelvis 0.185 belly 0.228 chest 0.172 thigh 0.139 calf 0.070
 PASS corpse lies flat on its back and belly
-obstacle 1 mask 3 guided steps 12
+obstacle 1 mask 3 guided steps 6
 obstacle 2 mask 1 guided steps 0
 obstacle 3 mask 1 guided steps 0
 PASS selective interruption, rail, lost support, sleeping capsule and separating motor
 PASS 70 distinct poses at a fixed seed
-openings 70/70 active 56 rolls 14 min dot -0.726 grounded foot speed p99 1.35
+openings 70/70 active 56 rolls 14 min dot -0.897 grounded foot speed p99 1.44
 PASS procedural openings and ground motion
 PASS passive soft-tissue joint elasticity (deadband, elastic rebound, clean settle)
-PASS agony variety (CLUTCH torso/arm/leg, supine/prone ROLL, fetal CURL, all 8 gestures settle)
+PASS agony variety (CLUTCH torso/arm/leg, supine/prone ROLL, fetal CURL, all 13 gestures settle)
+frontal shot diversity (24): archs=7 prone=8 flank=2 backSupine=5 fwd=3 spot=4 back=17 lat=10 raised=0
+PASS frontal shot diversity (anti-knockback, multi-orientation landings, 0/24 raised)
+DRAW amplitude: kneeLift=0.454 minHipX=-1.244 maxKneeX=2.210
+PASS marked agony amplitude (DRAW knee lift, WRITHE/PROP settle, 40-kill dramatic opener & zero duplicates)
+choreo framework: 11/10 choreos, 6/6 arm styles, 60/60 unique mid, 60/60 unique final, 0/60 raised
+PASS procedural death choreography framework (60-death diversity, no raised knees, run, kneel, yaw, anti-repeat, 14 choreos)
+live XPBD 24-death: inert=3 multiBout=21 uniq=24/24 raised=0/24
+PASS live elastic active ragdoll (kneel shoulder recoil, running carry, multi-bout diversity)
 PASS surface release & detach (table edge, wall, ledge hang, railing snag, edge slide, 60deg slope)
 PASS math3d: 1000 quaternion/matrix/swing-twist round-trips & closest-segment
 PASS zero-pop t=0 23-bone hierarchical FK across standing/yawed/crouched/prone poses
 PASS multi-environment XPBD (flat ground, 35deg slope, stairs, water, wall/ledge grip)
 PASS self-collision, headshot vs torso stumble-step divergence, & 32/32 distinct poses
-PASS wake-on-shot, chaos fuzz (200000 iterations), & CPU bench: 0.2216 ms/corpse/frame
+PASS wake-on-shot, chaos fuzz (200000 iterations), & CPU bench: 0.2583 ms/corpse/frame
 PASS anatomical na01.4ds mesh integrity (ankles, knees, elbows, spine across 4 poses)
 PASS pure procedural fall choreographies (DROP, fwd/bwd STAGGER, KNEE, SPIN, FOLD)
-PASS uniform self-collision clearance (max pen 16.3 mm < 18.0 mm), t=0 zero-pop, & zero hover
+PASS uniform self-collision clearance (max pen 10.9 mm < 18.0 mm), t=0 zero-pop, & zero hover
 PASS late wake after 8.5s cap (age=12s) and water-exit recovery

@@ -1198,8 +1198,8 @@ static void testAgonyVarietyAndGestures() {
         assert(maxSpineX > 0.28f && minHipX < -0.65f && maxKneeX > 1.10f);
     }
 
-    // 4. All 8 gestures settle cleanly to asleep within the simulation window
-    for (int g = 0; g < 8; ++g) {
+    // 4. All 11 gestures settle cleanly to asleep within the simulation window
+    for (int g = 0; g < NUM_GESTURES; ++g) {
         Rig r = makeLying(2400u + uint32_t(g), HIT_TORSO, 1.f, Gesture(g));
         for (int f = 0; f < 570; ++f) {
             advanceRigFrame(r, cfg, 1.f / 60.f, 0, 100, mockWorldSweep, &mw, 1);
@@ -1208,7 +1208,7 @@ static void testAgonyVarietyAndGestures() {
         assert(r.asleep);
     }
 
-    std::printf("PASS agony variety (CLUTCH torso/arm/leg, supine/prone ROLL, fetal CURL, all 8 gestures settle)\n");
+    std::printf("PASS agony variety (CLUTCH torso/arm/leg, supine/prone ROLL, fetal CURL, all %d gestures settle)\n", NUM_GESTURES);
 }
 
 static void testSurfaceReleaseAndDetach() {
@@ -1446,12 +1446,684 @@ static void testSurfaceReleaseAndDetach() {
     std::printf("PASS surface release & detach (table edge, wall, ledge hang, railing snag, edge slide, 60deg slope)\n");
 }
 
+static void testProceduralDeathFramework() {
+    RbConfig cfg = defaultRbCfg();
+    cfg.reactionMode = 3;
+    cfg.reactionMs = 5200;
+    cfg.reactionStrength = 85;
+    cfg.gravityPercent = 135;
+    cfg.groundFriction = 85;
+    MockWorld mw{ENV_FLAT_GROUND, 0.f};
+    Vec3 pos[NUM_BONES]{};
+    Quat rot[NUM_BONES]{};
+    buildCanonicalSkeleton(pos, rot);
+
+    // 1. 60-death diversity & no raised-knee settled freeze
+    uint32_t choreoMask = 0u, armMask = 0u;
+    std::vector<std::vector<Vec3>> midPoses, finalPoses;
+    int raisedCount = 0;
+    for (int idx = 0; idx < 60; ++idx) {
+        uint32_t seed = uint32_t(1000 + idx * 7919);
+        uint8_t hz = uint8_t(1 + (idx % 7));
+        float theta = float(idx) * 0.73f;
+        Vec3 hitDir{sinf(theta), 0.f, cosf(theta)};
+        Vec3 v0{(idx % 3 == 0) ? 0.9f * sinf(theta) : 0.f, 0.f, (idx % 3 == 0) ? 0.9f * cosf(theta) : 0.f};
+        Rig r{};
+        assert(initRigFromGraphicBones(r, cfg, uint32_t(4000 + idx), seed, hz, hitDir, pos, rot, v0));
+        planFall(r, 100);
+        assert(r.opening.active);
+        choreoMask |= (1u << unsigned(r.opening.choreo));
+        armMask |= (1u << unsigned(r.opening.armStyle));
+
+        std::vector<Vec3> midSnap(NUM_BODIES);
+        for (int f = 0; f < 660; ++f) {
+            advanceRigFrame(r, cfg, 1.f / 60.f, 0, 100, mockWorldSweep, &mw, 1);
+            checkRigSanity(r, 0.05f);
+            if (f == 18) {
+                for (int b = 0; b < NUM_BODIES; ++b) midSnap[b] = r.bodies[b].x - r.bodies[B_PELVIS].x;
+            }
+        }
+        assert(r.asleep);
+        std::vector<Vec3> finSnap(NUM_BODIES);
+        for (int b = 0; b < NUM_BODIES; ++b) finSnap[b] = r.bodies[b].x - r.bodies[B_PELVIS].x;
+        midPoses.push_back(midSnap);
+        finalPoses.push_back(finSnap);
+
+        float kneeL = bodyEndpointWorld(r.bodies[B_SHIN_L], false, false).y;
+        float kneeR = bodyEndpointWorld(r.bodies[B_SHIN_R], false, false).y;
+        float footL = r.bodies[B_FOOT_L].x.y;
+        float footR = r.bodies[B_FOOT_R].x.y;
+        if (fmaxf(kneeL, kneeR) >= 0.34f || fmaxf(footL, footR) >= 0.30f) ++raisedCount;
+    }
+    int nChoreo = 0, nArms = 0;
+    for (int i = 0; i < NUM_CHOREO_TYPES; ++i) if (choreoMask & (1u << i)) ++nChoreo;
+    for (int i = 0; i < NUM_ARM_STYLES; ++i) if (armMask & (1u << i)) ++nArms;
+    int uniqMid = 0, uniqFin = 0;
+    for (size_t i = 0; i < 60; ++i) {
+        bool um = true, uf = true;
+        for (size_t j = 0; j < i; ++j) {
+            float dm = 0.f, df = 0.f;
+            for (int b = 0; b < NUM_BODIES; ++b) {
+                dm += lenSq(midPoses[i][b] - midPoses[j][b]);
+                df += lenSq(finalPoses[i][b] - finalPoses[j][b]);
+            }
+            if (dm < 1.e-4f) um = false;
+            if (df < 1.e-4f) uf = false;
+        }
+        if (um) ++uniqMid;
+        if (uf) ++uniqFin;
+    }
+    printf("choreo framework: %d/10 choreos, %d/6 arm styles, %d/60 unique mid, %d/60 unique final, %d/60 raised\n",
+           nChoreo, nArms, uniqMid, uniqFin, raisedCount);
+    assert(nChoreo >= 7 && nArms >= 5 && uniqMid == 60 && uniqFin == 60 && raisedCount == 0);
+
+    // 2. CHOREO_FLEE_FALTER: significant horizontal escape travel + collapse & settle
+    {
+        Rig r{};
+        assert(initRigFromGraphicBones(r, cfg, 4100, 4100u, HIT_TORSO, {0.f, 0.f, 1.f}, pos, rot, {0.f, 0.f, 0.5f}));
+        planFall(r, 100);
+        r.opening.choreo = CHOREO_FLEE_FALTER;
+        r.opening.duration = 1.35f;
+        r.opening.stepCount = 3;
+        r.opening.moveDirWorld = {0.f, 0.f, 1.f};
+        r.opening.moveDirLocal = {0.f, 0.f, 1.f};
+        Vec3 start = r.bodies[B_PELVIS].x;
+        float travelDuringOpening = 0.f;
+        for (int f = 0; f < 660; ++f) {
+            bool wasActive = r.opening.active;
+            advanceRigFrame(r, cfg, 1.f / 60.f, 0, 100, mockWorldSweep, &mw, 1);
+            checkRigSanity(r, 0.05f);
+            if (wasActive) {
+                Vec3 d = r.bodies[B_PELVIS].x - start;
+                travelDuringOpening = fmaxf(travelDuringOpening, sqrtf(d.x * d.x + d.z * d.z));
+            }
+        }
+        assert(travelDuringOpening > 0.65f && r.asleep && r.bodies[B_PELVIS].x.y < 0.30f);
+    }
+
+    // 3. CHOREO_WALL_SLIDE: senses tall vertical wall at z = 0.85, slides down cleanly without clipping
+    {
+        auto wallSweep = [](void*, Vec3 start, Vec3 delta, float radius, bool) -> WorldHit {
+            Vec3 end = start + delta;
+            WorldHit best{false, false, 21, end, {0.f, 1.f, 0.f}};
+            float bestT = 2.f;
+            auto cp = [&](Vec3 n, float d) {
+                float sD = dot(start, n) - (d + radius);
+                float eD = dot(end, n) - (d + radius);
+                if (eD < 0.f) {
+                    float tH = (sD > 0.f && (sD - eD) > 1.e-6f) ? clampf(sD / (sD - eD), 0.f, 1.f) : 0.f;
+                    if (tH <= bestT) {
+                        Vec3 hp = lerpVec(start, end, tH);
+                        float dF = dot(hp, n) - (d + radius);
+                        if (dF < 0.f) hp -= n * dF;
+                        best = {true, false, 21, hp + n * 0.001f, n};
+                        bestT = tH;
+                    }
+                }
+            };
+            cp({0.f, 1.f, 0.f}, 0.f);
+            cp({0.f, 0.f, -1.f}, -0.85f);
+            return best;
+        };
+        Rig r{};
+        assert(initRigFromGraphicBones(r, cfg, 4101, 4101u, HIT_TORSO, {0.f, 0.f, 1.f}, pos, rot, {}));
+        planFall(r, 100);
+        r.opening.choreo = CHOREO_WALL_SLIDE;
+        float maxZ = 0.f;
+        for (int f = 0; f < 660; ++f) {
+            advanceRigFrame(r, cfg, 1.f / 60.f, 0, 100, wallSweep, nullptr, 1);
+            checkRigSanity(r, 0.05f);
+            maxZ = fmaxf(maxZ, r.bodies[B_PELVIS].x.z);
+        }
+        assert(r.opening.hasWall && maxZ <= 0.85f && r.bodies[B_PELVIS].x.y < 0.30f && r.asleep);
+    }
+
+    // 4. CHOREO_KNEEL_COLLAPSE: knees drop below 0.28 while thorax stays upright (> 0.65), then settles
+    {
+        Rig r{};
+        assert(initRigFromGraphicBones(r, cfg, 4102, 4102u, HIT_LEG_A, {0.f, 0.f, 1.f}, pos, rot, {}));
+        planFall(r, 100);
+        r.opening.choreo = CHOREO_KNEEL_COLLAPSE;
+        r.opening.duration = 1.35f;
+        r.opening.kneelDepth = 0.90f;
+        bool sawKneel = false;
+        for (int f = 0; f < 660; ++f) {
+            advanceRigFrame(r, cfg, 1.f / 60.f, 0, 100, mockWorldSweep, &mw, 1);
+            checkRigSanity(r, 0.05f);
+            float kMin = fminf(bodyEndpointWorld(r.bodies[B_SHIN_L], false, false).y,
+                               bodyEndpointWorld(r.bodies[B_SHIN_R], false, false).y);
+            if (kMin < 0.28f && r.bodies[B_THORAX].x.y > 0.65f) sawKneel = true;
+        }
+        assert(sawKneel && r.bodies[B_PELVIS].x.y < 0.30f && r.asleep);
+    }
+
+    // 5. Second-shot interrupt cleanly aborts long choreography into XPBD
+    {
+        Rig r{};
+        assert(initRigFromGraphicBones(r, cfg, 4103, 4103u, HIT_TORSO, {0.f, 0.f, 1.f}, pos, rot, {}));
+        planFall(r, 100);
+        r.opening.choreo = CHOREO_FLEE_FALTER;
+        r.opening.duration = 1.50f;
+        for (int f = 0; f < 660; ++f) {
+            if (f == 18) {
+                r.opening.active = false;
+                applyHitSlotToRig(r, cfg, 2, {40.f, 0.f, -55.f}, 0.12f);
+            }
+            advanceRigFrame(r, cfg, 1.f / 60.f, 0, 100, mockWorldSweep, &mw, 1);
+            checkRigSanity(r, 0.05f);
+        }
+        assert(!r.opening.active && r.asleep && r.bodies[B_PELVIS].x.y < 0.30f);
+    }
+
+    // 6. Drop-off abort: FLEE_FALTER running off a cliff edge at z = 0.45 aborts into dynamic fall
+    {
+        auto cliffSweep = [](void*, Vec3 start, Vec3 delta, float radius, bool) -> WorldHit {
+            Vec3 end = start + delta;
+            WorldHit best{false, false, 21, end, {0.f, 1.f, 0.f}};
+            if (end.z <= 0.45f && end.y - radius < 0.f) {
+                best = {true, false, 21, {end.x, radius + 0.001f, end.z}, {0.f, 1.f, 0.f}};
+            } else if (end.z > 0.45f && end.y - radius < -1.5f) {
+                best = {true, false, 21, {end.x, -1.5f + radius + 0.001f, end.z}, {0.f, 1.f, 0.f}};
+            }
+            return best;
+        };
+        Rig r{};
+        assert(initRigFromGraphicBones(r, cfg, 4104, 4104u, HIT_TORSO, {0.f, 0.f, 1.f}, pos, rot, {0.f, 0.f, 1.2f}));
+        planFall(r, 100);
+        r.opening.choreo = CHOREO_FLEE_FALTER;
+        r.opening.duration = 1.60f;
+        r.opening.moveDirWorld = {0.f, 0.f, 1.f};
+        r.opening.moveDirLocal = {0.f, 0.f, 1.f};
+        for (int f = 0; f < 660; ++f) {
+            advanceRigFrame(r, cfg, 1.f / 60.f, 0, 100, cliffSweep, nullptr, 1);
+            checkRigSanity(r, 0.05f);
+        }
+        assert((r.opening.blocked & 1u) && !r.opening.active && r.bodies[B_PELVIS].x.y < -1.0f);
+    }
+
+    // 7. Crouching/kneeling soldier (typical HD2 combat stance height ~0.75 m) runs crouch-natural choreography
+    {
+        Vec3 cPos[NUM_BONES]{};
+        Quat cRot[NUM_BONES]{};
+        buildCanonicalSkeleton(cPos, cRot, 0.f, 1.0f, 0.f);
+        for (int g = 0; g < NUM_BONES; ++g) {
+            if (g != 0 && g != 1 && g != 2 && g != 3) cPos[g].y -= 0.20f;
+        }
+        Rig r{};
+        assert(initRigFromGraphicBones(r, cfg, 4105, 4105u, HIT_TORSO, {0.f, 0.f, 1.f}, cPos, cRot, {}));
+        planFall(r, 100);
+        assert(r.opening.active && r.opening.crouched);
+        for (int f = 0; f < 660; ++f) {
+            advanceRigFrame(r, cfg, 1.f / 60.f, 0, 100, mockWorldSweep, &mw, 1);
+            checkRigSanity(r, 0.05f);
+        }
+        assert(r.opening.time >= 0.18f && r.bodies[B_PELVIS].x.y < 0.30f && r.asleep);
+    }
+
+    // 8. Running death: velocity & mid-stride geometry detect STANCE_RUN and only pick running choreos
+    {
+        auto isRunChoreo = [](ChoreoType c) {
+            return c == CHOREO_RUN_TRIP_DIVE || c == CHOREO_RUN_STAGGER_SLIDE ||
+                   c == CHOREO_FLEE_FALTER || c == CHOREO_WOUND_STAGGER_SPIN;
+        };
+        Rig r{};
+        assert(initRigFromGraphicBones(r, cfg, 4201, 4201u, HIT_TORSO, {0.f, 0.f, 1.f}, pos, rot, {0.f, 0.f, 2.6f}));
+        planFall(r, 100);
+        assert(r.opening.active && r.opening.stance == STANCE_RUN && isRunChoreo(r.opening.choreo));
+        float startZ = r.bodies[B_PELVIS].x.z;
+        for (int f = 0; f < 660; ++f) {
+            advanceRigFrame(r, cfg, 1.f / 60.f, 0, 100, mockWorldSweep, &mw, 1);
+            checkRigSanity(r, 0.05f);
+        }
+        assert(r.bodies[B_PELVIS].x.z > startZ + 0.55f && r.bodies[B_PELVIS].x.y < 0.30f && r.asleep);
+
+        // Mid-stride leg geometry even without high inherited velocity
+        Vec3 sPos[NUM_BONES]{};
+        Quat sRot[NUM_BONES]{};
+        buildCanonicalSkeleton(sPos, sRot);
+        sPos[0].z -= 0.28f;
+        sPos[1].z += 0.28f;
+        sPos[1].y += 0.22f;
+        Rig r2{};
+        assert(initRigFromGraphicBones(r2, cfg, 4202, 4202u, HIT_TORSO, {0.f, 0.f, 1.f}, sPos, sRot, {}));
+        planFall(r2, 100);
+        assert(r2.opening.active && r2.opening.stance == STANCE_RUN && isRunChoreo(r2.opening.choreo));
+        for (int f = 0; f < 660; ++f) {
+            advanceRigFrame(r2, cfg, 1.f / 60.f, 0, 100, mockWorldSweep, &mw, 1);
+            checkRigSanity(r2, 0.05f);
+        }
+        assert(r2.asleep && r2.bodies[B_PELVIS].x.y < 0.30f);
+    }
+
+    // 9. True HD2 kneeling soldier (pelvH ~ 0.36 m, thoraxH ~ 0.98 m): zero upward teleport & full duration
+    {
+        Vec3 kPos[NUM_BONES]{};
+        Quat kRot[NUM_BONES]{};
+        buildCanonicalSkeleton(kPos, kRot);
+        // Drop pelvis/torso by 0.44 m while placing knees cleanly above floor plane (y=0.10)
+        // so the rig starts genuinely kneeling without synthetic capsule interpenetration.
+        for (int g = 0; g < NUM_BONES; ++g) {
+            if (g == 0 || g == 1 || g == 2 || g == 3) continue;
+            kPos[g].y -= 0.44f;
+        }
+        kPos[2].y = 0.10f; kPos[2].z = 0.16f;
+        kPos[3].y = 0.10f; kPos[3].z = -0.10f;
+        kPos[0].y = 0.06f; kPos[0].z = -0.26f;
+        kPos[1].y = 0.06f; kPos[1].z = 0.28f;
+        Rig r{};
+        assert(initRigFromGraphicBones(r, cfg, 4203, 4203u, HIT_TORSO, {0.f, 0.f, 1.f}, kPos, kRot, {}));
+        planFall(r, 100);
+        assert(r.opening.active && r.opening.stance == STANCE_KNEEL && r.opening.crouched);
+        float initPelvisY = r.bodies[B_PELVIS].x.y;
+        float maxPelvisY = initPelvisY;
+        for (int f = 0; f < 660; ++f) {
+            bool wasOpening = r.opening.active;
+            advanceRigFrame(r, cfg, 1.f / 60.f, 0, 100, mockWorldSweep, &mw, 1);
+            checkRigSanity(r, 0.05f);
+            if (wasOpening) maxPelvisY = fmaxf(maxPelvisY, r.bodies[B_PELVIS].x.y);
+        }
+        assert(maxPelvisY <= initPelvisY + 0.03f);
+        assert(r.opening.time >= 0.95f && r.asleep && r.bodies[B_PELVIS].x.y < 0.30f);
+    }
+
+    // 10. Arbitrary world headings: local pitch stays aligned to own facing direction (no sideways lean)
+    {
+        const float yaws[5] = {0.f, PI_F * 0.5f, PI_F, -PI_F * 0.5f, 2.35f};
+        for (int yi = 0; yi < 5; ++yi) {
+            float yaw = yaws[yi];
+            Vec3 yPos[NUM_BONES]{};
+            Quat yRot[NUM_BONES]{};
+            buildCanonicalSkeleton(yPos, yRot, yaw, 0.f, 0.f);
+            Vec3 ownFwd{sinf(yaw), 0.f, cosf(yaw)};
+            Vec3 ownRight{cosf(yaw), 0.f, -sinf(yaw)};
+            for (ChoreoType ch : {CHOREO_DOUBLE_OVER, CHOREO_FLEE_FALTER}) {
+                Rig r{};
+                assert(initRigFromGraphicBones(r, cfg, 4210u + yi, 4210u + yi, HIT_TORSO, ownFwd, yPos, yRot, {}));
+                planFall(r, 100);
+                r.opening.choreo = ch;
+                r.opening.duration = 1.40f;
+                r.opening.moveDirWorld = ownFwd;
+                r.opening.moveDirLocal = normalizeSafe(quatInvRotate(r.bodies[B_PELVIS].q, ownFwd), {0.f, 0.f, 1.f});
+                r.opening.yawAlign = 0.f;
+                int targetFrames = int(1.40f * 0.45f * 60.f);
+                for (int f = 0; f < targetFrames; ++f) {
+                    advanceRigFrame(r, cfg, 1.f / 60.f, 0, 100, mockWorldSweep, &mw, 1);
+                }
+                Vec3 rel = r.bodies[B_THORAX].x - r.bodies[B_PELVIS].x;
+                assert(dot(rel, ownFwd) > 0.05f);
+                assert(fabsf(dot(rel, ownRight)) < 0.25f);
+            }
+        }
+    }
+
+    // 11. Anti-repetition & duration floor across 12 consecutive standing torso kills
+    {
+        bool seenChoreo[NUM_CHOREO_TYPES]{};
+        bool seenArm[NUM_ARM_STYLES]{};
+        int prevChoreo = -1;
+        for (uint32_t k = 1; k <= 12; ++k) {
+            Rig r{};
+            Vec3 hdir = normalizeSafe({sinf(float(k) * 0.7f), 0.f, cosf(float(k) * 0.7f)});
+            assert(initRigFromGraphicBones(r, cfg, k, 5000u + k * 37u, HIT_TORSO, hdir, pos, rot, {}));
+            planFall(r, 100);
+            assert(r.opening.active && r.opening.duration >= 0.95f);
+            assert(int(r.opening.choreo) != prevChoreo);
+            prevChoreo = int(r.opening.choreo);
+            seenChoreo[int(r.opening.choreo)] = true;
+            seenArm[int(r.opening.armStyle)] = true;
+        }
+        int uniqC = 0, uniqA = 0;
+        for (int i = 0; i < NUM_CHOREO_TYPES; ++i) if (seenChoreo[i]) ++uniqC;
+        for (int i = 0; i < NUM_ARM_STYLES; ++i) if (seenArm[i]) ++uniqA;
+        assert(uniqC >= 7 && uniqA >= 5);
+    }
+
+    // 12. New choreographies smoke test: full settle with zero raised knees
+    {
+        const ChoreoType newCh[4] = {
+            CHOREO_BACKPEDAL_FALL, CHOREO_RUN_TRIP_DIVE,
+            CHOREO_RUN_STAGGER_SLIDE, CHOREO_DRAMATIC_REACH
+        };
+        for (int ci = 0; ci < 4; ++ci) {
+            Rig r{};
+            Vec3 vel = (newCh[ci] == CHOREO_RUN_TRIP_DIVE || newCh[ci] == CHOREO_RUN_STAGGER_SLIDE)
+                     ? Vec3{0.f, 0.f, 2.3f} : Vec3{};
+            assert(initRigFromGraphicBones(r, cfg, 4250u + ci, 4250u + ci, HIT_TORSO, {0.f, 0.f, 1.f}, pos, rot, vel));
+            planFall(r, 100);
+            r.opening.choreo = newCh[ci];
+            r.opening.duration = 1.30f;
+            if (newCh[ci] == CHOREO_RUN_TRIP_DIVE || newCh[ci] == CHOREO_RUN_STAGGER_SLIDE) {
+                r.opening.stance = STANCE_RUN;
+                r.opening.runSpeed = 2.3f;
+                r.opening.moveDirWorld = {0.f, 0.f, 1.f};
+            }
+            for (int f = 0; f < 660; ++f) {
+                advanceRigFrame(r, cfg, 1.f / 60.f, 0, 100, mockWorldSweep, &mw, 1);
+                checkRigSanity(r, 0.05f);
+            }
+            assert(r.asleep && r.bodies[B_PELVIS].x.y < 0.30f);
+            float fL = bodyEndpointWorld(r.bodies[B_FOOT_L], true, false).y;
+            float fR = bodyEndpointWorld(r.bodies[B_FOOT_R], true, false).y;
+            assert(fmaxf(fL, fR) <= 0.34f);
+        }
+    }
+
+    std::printf("PASS procedural death choreography framework (60-death diversity, no raised knees, run, kneel, yaw, anti-repeat, 14 choreos)\n");
+}
+
+static void testLiveElasticActiveRagdoll() {
+    RbConfig cfg = defaultRbCfg();
+    cfg.gravityPercent = 135;
+    cfg.hitForcePercent = 75;
+    cfg.groundFriction = 85;
+    cfg.reboundPercent = 10;
+    cfg.restDelayMs = 2400;
+    cfg.jointResistance = 68;
+    cfg.relaxMs = 900;
+    cfg.euphoriaStrength = 95;
+    cfg.stumbleStep = 85;
+    cfg.braceStrength = 90;
+    cfg.footPlantMs = 440;
+    cfg.reactionMode = 3;
+    cfg.reactionStrength = 90;
+    cfg.reactionMs = 5200;
+
+    MockWorld mw{ENV_FLAT_GROUND, 0.f};
+    Vec3 pos[NUM_BONES]{};
+    Quat rot[NUM_BONES]{};
+    buildCanonicalSkeleton(pos, rot);
+
+    // 1. Kneeling soldier shot in right shoulder (ProceduralPercent=0, 100% live XPBD):
+    //    no upward teleport, shoulder impact whips/twists torso, settles flat with zero raised knees.
+    {
+        Vec3 kPos[NUM_BONES]{};
+        Quat kRot[NUM_BONES]{};
+        buildCanonicalSkeleton(kPos, kRot);
+        for (int g = 0; g < NUM_BONES; ++g) {
+            if (g == 0 || g == 1 || g == 2 || g == 3) continue;
+            kPos[g].y -= 0.44f;
+        }
+        kPos[2].y = 0.10f; kPos[2].z = 0.16f;
+        kPos[3].y = 0.10f; kPos[3].z = -0.10f;
+        kPos[0].y = 0.06f; kPos[0].z = -0.26f;
+        kPos[1].y = 0.06f; kPos[1].z = 0.28f;
+
+        Rig r{};
+        assert(initRigFromGraphicBones(r, cfg, 6001, 6001u, HIT_ARM_B, {0.f, 0.f, -1.f}, kPos, kRot, {}));
+        planFall(r, 0);
+        assert(!r.opening.active);
+        applyHitSlotToRig(r, cfg, 8, {-18.f, 12.f, -65.f}, 0.10f);
+        assert(lenSq(r.bodies[B_THORAX].omega) > 0.5f);
+        float initPelvisY = r.bodies[B_PELVIS].x.y;
+        float maxPelvisY = initPelvisY;
+        for (int f = 0; f < 660; ++f) {
+            advanceRigFrame(r, cfg, 1.f / 60.f, 0, 100, mockWorldSweep, &mw, 1);
+            checkRigSanity(r, 0.05f);
+            maxPelvisY = fmaxf(maxPelvisY, r.bodies[B_PELVIS].x.y);
+        }
+        assert(maxPelvisY <= initPelvisY + 0.05f);
+        assert(r.asleep && r.bodies[B_PELVIS].x.y < 0.30f);
+        float fL = bodyEndpointWorld(r.bodies[B_FOOT_L], true, false).y;
+        float fR = bodyEndpointWorld(r.bodies[B_FOOT_R], true, false).y;
+        assert(fmaxf(fL, fR) <= 0.34f);
+    }
+
+    // 2. Running soldier shot in chest (ProceduralPercent=0, v=2.8 m/s): real forward carry & clean settle.
+    {
+        Rig r{};
+        assert(initRigFromGraphicBones(r, cfg, 6002, 6002u, HIT_TORSO, {0.f, 0.f, 1.f}, pos, rot, {0.f, 0.f, 2.8f}));
+        planFall(r, 0);
+        assert(!r.opening.active);
+        applyHitSlotToRig(r, cfg, 2, {10.f, 0.f, 35.f}, 0.08f);
+        float startZ = r.bodies[B_PELVIS].x.z;
+        for (int f = 0; f < 660; ++f) {
+            advanceRigFrame(r, cfg, 1.f / 60.f, 0, 100, mockWorldSweep, &mw, 1);
+            checkRigSanity(r, 0.05f);
+        }
+        assert(r.bodies[B_PELVIS].x.z > startZ + 0.50f && r.asleep && r.bodies[B_PELVIS].x.y < 0.30f);
+        float fL = bodyEndpointWorld(r.bodies[B_FOOT_L], true, false).y;
+        float fR = bodyEndpointWorld(r.bodies[B_FOOT_R], true, false).y;
+        assert(fmaxf(fL, fR) <= 0.34f);
+    }
+
+    // 3. 24-death live-XPBD diversity (ProceduralPercent=0): mix of inert & multi-bout chains, 24 distinct final poses, 0/24 raised knees.
+    {
+        const uint8_t zones[5] = {HIT_TORSO, HIT_ARM_A, HIT_ARM_B, HIT_LEG_A, HIT_LEG_B};
+        Vec3 finalPoses[24][4]{};
+        int inertCount = 0, multiBoutCount = 0, raisedCount = 0;
+        for (int i = 0; i < 24; ++i) {
+            uint8_t hz = zones[i % 5];
+            float ang = float(i) * (2.f * PI_F / 24.f);
+            Vec3 hd{cosf(ang), 0.f, sinf(ang)};
+            Rig r{};
+            assert(initRigFromGraphicBones(r, cfg, uint32_t(i + 1), 7100u + uint32_t(i) * 97u, hz, hd, pos, rot, {}));
+            planFall(r, 0);
+            assert(!r.opening.active);
+            if (r.agonyBouts == 0) ++inertCount;
+            else if (r.agonyBouts >= 2) {
+                ++multiBoutCount;
+                for (int a = 0; a < int(r.agonyBouts); ++a)
+                    for (int b = a + 1; b < int(r.agonyBouts); ++b)
+                        assert(r.agonyChain[a] != r.agonyChain[b]);
+            }
+            applyHitSlotToRig(r, cfg, 2, hd * 32.f, 0.08f);
+            for (int f = 0; f < 660; ++f) {
+                advanceRigFrame(r, cfg, 1.f / 60.f, 0, 100, mockWorldSweep, &mw, 1);
+                checkRigSanity(r, 0.05f);
+            }
+            assert(r.asleep && r.bodies[B_PELVIS].x.y < 0.30f);
+            Vec3 pv = r.bodies[B_PELVIS].x;
+            finalPoses[i][0] = r.bodies[B_THORAX].x - pv;
+            finalPoses[i][1] = r.bodies[B_HAND_L].x - pv;
+            finalPoses[i][2] = r.bodies[B_HAND_R].x - pv;
+            finalPoses[i][3] = r.bodies[B_FOOT_L].x - pv;
+            float fL = bodyEndpointWorld(r.bodies[B_FOOT_L], true, false).y;
+            float fR = bodyEndpointWorld(r.bodies[B_FOOT_R], true, false).y;
+            if (fmaxf(fL, fR) > 0.34f) ++raisedCount;
+        }
+        int uniq = 0;
+        for (int i = 0; i < 24; ++i) {
+            bool distinct = true;
+            for (int k = 0; k < i; ++k) {
+                float d = 0.f;
+                for (int j = 0; j < 4; ++j) d += len(finalPoses[i][j] - finalPoses[k][j]);
+                if (d < 0.04f) { distinct = false; break; }
+            }
+            if (distinct) ++uniq;
+        }
+        std::printf("live XPBD 24-death: inert=%d multiBout=%d uniq=%d/24 raised=%d/24\n",
+                    inertCount, multiBoutCount, uniq, raisedCount);
+        assert(multiBoutCount >= 14 && uniq == 24 && raisedCount == 0);
+    }
+
+    std::printf("PASS live elastic active ragdoll (kneel shoulder recoil, running carry, multi-bout diversity)\n");
+}
+
+static void testFrontalShotDiversity() {
+    RbConfig cfg = defaultRbCfg();
+    cfg.gravityPercent = 135;
+    cfg.hitForcePercent = 75;
+    cfg.groundFriction = 85;
+    cfg.reboundPercent = 10;
+    cfg.restDelayMs = 2400;
+    cfg.bodyVar = 65;
+    cfg.armVar = 60;
+    cfg.jointVariety = 85;
+    cfg.jointResistance = 68;
+    cfg.relaxMs = 900;
+    cfg.euphoriaStrength = 95;
+    cfg.stumbleStep = 85;
+    cfg.braceStrength = 90;
+    cfg.footPlantMs = 440;
+    cfg.reactionMode = 3;
+    cfg.reactionStrength = 90;
+    cfg.reactionMs = 5200;
+
+    MockWorld mw{ENV_FLAT_GROUND, 0.f};
+    Vec3 pos[NUM_BONES]{};
+    Quat rot[NUM_BONES]{};
+    buildCanonicalSkeleton(pos, rot);
+
+    uint32_t archMask = 0u;
+    int prevArch = -1;
+    int proneCount = 0, flankCount = 0, straightBackSupine = 0, raisedCount = 0;
+    int fwdDisp = 0, latDisp = 0, backDisp = 0, onSpot = 0;
+
+    for (int i = 0; i < 24; ++i) {
+        Rig r{};
+        uint32_t seed = 9000u + uint32_t(i) * 1337u;
+        assert(initRigFromGraphicBones(r, cfg, uint32_t(i + 1), seed, HIT_TORSO, {0.f, 0.f, -1.f}, pos, rot, {}));
+        applyLiveFallAntiRepeat(r);
+        planFall(r, 0);
+        assert(!r.opening.active);
+        assert(int(r.archetype) != prevArch);
+        prevArch = int(r.archetype);
+        archMask |= (1u << unsigned(r.archetype));
+
+        Vec3 startP = r.bodies[B_PELVIS].x;
+        applyHitSlotToRig(r, cfg, 2, {0.f, 8.f, -55.f}, 0.085f);
+
+        Vec3 landThorFwd{};
+        bool capturedLand = false;
+        for (int f = 0; f < 660; ++f) {
+            advanceRigFrame(r, cfg, 1.f / 60.f, 0, 100, mockWorldSweep, &mw, 1);
+            checkRigSanity(r, 0.05f);
+            if (!capturedLand && f >= 45 && (r.bodies[B_PELVIS].grounded || r.bodies[B_THORAX].grounded)) {
+                landThorFwd = quatRotate(r.bodies[B_THORAX].q, {0.f, 0.f, 1.f});
+                capturedLand = true;
+            }
+        }
+        assert(r.asleep && r.bodies[B_PELVIS].x.y < 0.30f);
+
+        Vec3 thorFwd = quatRotate(r.bodies[B_THORAX].q, {0.f, 0.f, 1.f});
+        Vec3 checkFwd = capturedLand ? landThorFwd : thorFwd;
+        Vec3 disp = r.bodies[B_PELVIS].x - startP;
+        if (checkFwd.y < -0.25f || thorFwd.y < -0.25f) ++proneCount;
+        else if (fabsf(checkFwd.y) <= 0.45f || fabsf(thorFwd.y) <= 0.45f) ++flankCount;
+        else if (disp.z < -0.25f && fabsf(disp.x) < 0.20f) ++straightBackSupine;
+
+        if (disp.z > 0.12f) ++fwdDisp;
+        else if (disp.z < -0.20f) ++backDisp;
+        else ++onSpot;
+        if (fabsf(disp.x) > 0.15f) ++latDisp;
+
+        float fL = bodyEndpointWorld(r.bodies[B_FOOT_L], true, false).y;
+        float fR = bodyEndpointWorld(r.bodies[B_FOOT_R], true, false).y;
+        if (fmaxf(fL, fR) > 0.34f) ++raisedCount;
+    }
+
+    int uniqArch = 0;
+    for (int a = 0; a < NUM_ARCHETYPES; ++a) if (archMask & (1u << a)) ++uniqArch;
+    std::printf("frontal shot diversity (24): archs=%d prone=%d flank=%d backSupine=%d fwd=%d spot=%d back=%d lat=%d raised=%d\n",
+                uniqArch, proneCount, flankCount, straightBackSupine, fwdDisp, onSpot, backDisp, latDisp, raisedCount);
+    assert(uniqArch >= 5);
+    assert(proneCount >= 4);
+    assert(flankCount >= 2);
+    assert(straightBackSupine < 12);
+    assert(raisedCount == 0);
+    std::printf("PASS frontal shot diversity (anti-knockback, multi-orientation landings, 0/24 raised)\n");
+}
+
+static void testMarkedAgonyAmplitude() {
+    RbConfig cfg = defaultRbCfg();
+    cfg.reactionMode = 3;
+    cfg.reactionMs = 5200;
+    cfg.reactionStrength = 90;
+    cfg.gravityPercent = 135;
+    cfg.groundFriction = 85;
+    MockWorld mw{ENV_FLAT_GROUND, 0.f};
+
+    auto makeSupine = [&](uint32_t seed, uint8_t hitZone, Gesture g) {
+        Vec3 pos[NUM_BONES]{};
+        Quat rot[NUM_BONES]{};
+        buildCanonicalSkeleton(pos, rot);
+        Quat lay = quatFromAxisAngle({1.f, 0.f, 0.f}, -0.5f * PI_F);
+        for (int i = 0; i < NUM_BONES; ++i) {
+            pos[i] = quatRotate(lay, pos[i]) + Vec3{0.f, 0.28f, 0.f};
+            rot[i] = lay;
+        }
+        Rig r{};
+        assert(initRigFromGraphicBones(r, cfg, seed, seed, hitZone, {0, 0, 1}, pos, rot, {}));
+        r.gesture = g;
+        r.landed = 0.01f;
+        r.lastSupport = 0.01f;
+        return r;
+    };
+
+    // 1. DRAW lifts supine knee noticeably
+    {
+        Rig r = makeSupine(8101u, HIT_TORSO, DRAW);
+        float initKneeY = 0.f, maxKneeY = 0.f;
+        float minHipX = 0.f, maxKneeX = 0.f;
+        for (int f = 0; f < 360; ++f) {
+            advanceRigFrame(r, cfg, 1.f / 60.f, 0, 100, mockWorldSweep, &mw, 1);
+            checkRigSanity(r, 0.045f);
+            float ky = fmaxf(bodyEndpointWorld(r.bodies[B_SHIN_L], false, false).y,
+                             bodyEndpointWorld(r.bodies[B_SHIN_R], false, false).y);
+            if (f == 25) initKneeY = ky;
+            if (f > 25) maxKneeY = fmaxf(maxKneeY, ky);
+            auto swingXOf = [&](int jIdx) {
+                const Joint& j = r.joints[jIdx];
+                Quat qr = quatMul(quatConj(quatMul(r.bodies[j.parent].q, j.qParentRef)),
+                                  quatMul(r.bodies[j.child].q, j.qChildRef));
+                Quat sw, tw;
+                swingTwistDecompose(qr, {0.f, 1.f, 0.f}, sw, tw);
+                return quatToRotVec(sw).x;
+            };
+            minHipX = fminf(minHipX, fminf(swingXOf(J_HIP_L), swingXOf(J_HIP_R)));
+            maxKneeX = fmaxf(maxKneeX, fmaxf(swingXOf(J_KNEE_L), swingXOf(J_KNEE_R)));
+        }
+        std::printf("DRAW amplitude: kneeLift=%.3f minHipX=%.3f maxKneeX=%.3f\n",
+                    double(maxKneeY - initKneeY), double(minHipX), double(maxKneeX));
+        assert((maxKneeY - initKneeY) > 0.14f || (minHipX < -0.45f && maxKneeX > 0.65f));
+    }
+
+    // 2. WRITHE and PROP produce clear torso rotation/twist and settle cleanly
+    for (Gesture g : {WRITHE, PROP}) {
+        Rig r = makeSupine(g == WRITHE ? 8102u : 8103u, HIT_TORSO, g);
+        Vec3 startFwd = normalizeSafe(quatRotate(r.bodies[B_THORAX].q, {0, 0, 1}), {0, 0, 1});
+        float minDot = 1.f;
+        for (int f = 0; f < 570; ++f) {
+            advanceRigFrame(r, cfg, 1.f / 60.f, 0, 100, mockWorldSweep, &mw, 1);
+            checkRigSanity(r, 0.045f);
+            if (r.reacted) {
+                Vec3 fwd = normalizeSafe(quatRotate(r.bodies[B_THORAX].q, {0, 0, 1}), {0, 0, 1});
+                minDot = fminf(minDot, dot(startFwd, fwd));
+            }
+        }
+        assert(r.reacted && minDot < 0.85f && r.asleep);
+    }
+
+    // 3. Across 40 non-head/non-blast kills, bout 0 is never SPRAWL or SIGH and chains have no duplicates
+    Vec3 pos[NUM_BONES]{};
+    Quat rot[NUM_BONES]{};
+    buildCanonicalSkeleton(pos, rot);
+    const uint8_t zones[5] = {HIT_TORSO, HIT_ARM_A, HIT_ARM_B, HIT_LEG_A, HIT_LEG_B};
+    for (int i = 0; i < 40; ++i) {
+        Rig r{};
+        assert(initRigFromGraphicBones(r, cfg, uint32_t(i + 1), 8200u + uint32_t(i) * 193u, zones[i % 5], {0, 0, -1}, pos, rot, {}));
+        if (r.agonyBouts > 0) {
+            assert(r.agonyChain[0] != SPRAWL && r.agonyChain[0] != SIGH);
+            for (int a = 0; a < int(r.agonyBouts); ++a) {
+                for (int b = a + 1; b < int(r.agonyBouts); ++b) {
+                    assert(r.agonyChain[a] != r.agonyChain[b]);
+                }
+            }
+        }
+    }
+    std::printf("PASS marked agony amplitude (DRAW knee lift, WRITHE/PROP settle, 40-kill dramatic opener & zero duplicates)\n");
+}
+
 int main() {
     testLiesFlat();
     testObstacles();
     testProcedural();
     testJointElasticity();
     testAgonyVarietyAndGestures();
+    testFrontalShotDiversity();
+    testMarkedAgonyAmplitude();
+    testProceduralDeathFramework();
+    testLiveElasticActiveRagdoll();
     testSurfaceReleaseAndDetach();
     testMath3D();
     testZeroPopSkinning();

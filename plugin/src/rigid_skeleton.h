@@ -73,13 +73,17 @@ enum HitZone : uint8_t {
 };
 
 enum Archetype : uint8_t {
-    ARCH_DROP    = 0,  // Instant slack collapse (e.g. head hit)
-    ARCH_STAGGER = 1,  // Stagger / protective step attempt before giving way
-    ARCH_KNEE    = 2,  // Asymmetric knee fold & torso forward pitch
-    ARCH_SPIN    = 3,  // Upper-body twist with trailing arm swing
-    ARCH_FOLD    = 4,  // Midsection fold / slump
-    ARCH_BLAST   = 5   // High-energy aerodynamic limb spread + brief curl
+    ARCH_DROP       = 0,  // Instant slack collapse (e.g. head hit)
+    ARCH_STAGGER    = 1,  // Stagger / protective step attempt before giving way
+    ARCH_KNEE       = 2,  // Asymmetric knee fold & torso forward pitch
+    ARCH_SPIN       = 3,  // Upper-body twist with trailing arm swing
+    ARCH_FOLD       = 4,  // Midsection fold / slump
+    ARCH_BLAST      = 5,  // High-energy aerodynamic limb spread + brief curl
+    ARCH_SIDE_SLUMP = 6,  // Lateral buckle onto left/right flank
+    ARCH_FACEPLANT  = 7,  // Forward pitch / lunge onto hands & chest
+    ARCH_KNOCKBACK  = 8   // Classic heavy backward knockback with asymmetric shoulder twist
 };
+constexpr int NUM_ARCHETYPES = 9;
 
 struct RbConfig {
     int gravityPercent;    // 80..250 (100 = -9.81 m/s^2)
@@ -239,7 +243,49 @@ constexpr SelfCollisionPair SELF_COLLISION_PAIRS[] = {
 constexpr int NUM_SELF_COLLISION_PAIRS = int(sizeof(SELF_COLLISION_PAIRS) / sizeof(SELF_COLLISION_PAIRS[0]));
 static_assert(NUM_SELF_COLLISION_PAIRS == 104);
 
-enum Gesture : uint8_t { STILL, ROLL, DRAW, CLENCH, FLEX, EXTEND, CURL, CLUTCH };
+enum Gesture : uint8_t {
+    STILL = 0, ROLL = 1, DRAW = 2, CLENCH = 3,
+    FLEX = 4, EXTEND = 5, CURL = 6, CLUTCH = 7,
+    SPRAWL = 8, SIGH = 9, REACH = 10,
+    WRITHE = 11, PROP = 12
+};
+constexpr int NUM_GESTURES = 13;
+
+enum ChoreoType : uint8_t {
+    CHOREO_INSTANT_DROP       = 0,
+    CHOREO_STUMBLE_STEPS      = 1,
+    CHOREO_KNEEL_COLLAPSE     = 2,
+    CHOREO_FLEE_FALTER        = 3,
+    CHOREO_WALL_SLIDE         = 4,
+    CHOREO_WOUND_STAGGER_SPIN = 5,
+    CHOREO_DOUBLE_OVER        = 6,
+    CHOREO_BRACE_AND_TOPPLE   = 7,
+    CHOREO_LIMP_COLLAPSE      = 8,
+    CHOREO_BLAST_FLING        = 9,
+    CHOREO_BACKPEDAL_FALL     = 10,
+    CHOREO_RUN_TRIP_DIVE      = 11,
+    CHOREO_RUN_STAGGER_SLIDE  = 12,
+    CHOREO_DRAMATIC_REACH     = 13
+};
+constexpr int NUM_CHOREO_TYPES = 14;
+
+enum ArmStyle : uint8_t {
+    ARMS_WOUND_ONE     = 0,
+    ARMS_WOUND_BOTH    = 1,
+    ARMS_BALANCE_FLAIL = 2,
+    ARMS_REACH_GROUND  = 3,
+    ARMS_LIMP_DROP     = 4,
+    ARMS_REACH_OUT     = 5
+};
+constexpr int NUM_ARM_STYLES = 6;
+
+enum Stance : uint8_t {
+    STANCE_STAND  = 0,
+    STANCE_CROUCH = 1,
+    STANCE_KNEEL  = 2,
+    STANCE_RUN    = 3
+};
+
 struct Opening {
     unsigned blocked, supported;
     bool guided;
@@ -249,15 +295,53 @@ struct Opening {
     float time, duration;
     Vec3 dir,x[NUM_BODIES],v[NUM_BODIES],w[NUM_BODIES];
     Quat q[NUM_BODIES];
+
+    ChoreoType choreo;
+    ArmStyle armStyle;
+    uint8_t headStyle;
+    uint8_t stepCount;
+    uint8_t finishStyle;
+    bool envProbed;
+    bool hasWall;
+    bool crouched;
+    Stance stance;
+    float runSpeed;
+    float yawAlign;
+    Vec3 wallPoint;
+    Vec3 wallNormal;
+    Vec3 moveDirWorld;
+    Vec3 moveDirLocal;
+    Vec3 rootDisp;
+    float wallDist;
+    float turnTotal;
+    float leanSide;
+    float tempoSkew;
+    float tremorPhase;
+    float tremorFreq;
+    float strideLen;
+    float kneelDepth;
+    float groundY;
+    Quat initRelQ[NUM_JOINTS];
 };
 struct Rig {
     Opening opening;
     Gesture gesture;
     float landed, lastSupport;
-    uint8_t bout;                 // 1..3 = contraction in progress, 0 = none yet
+    uint8_t bout;                 // 1..4 = contraction in progress, 0 = none yet
     bool agonyActive;             // true while groundMotion is actively contracting this substep
     Vec3 rollStartFwd;            // thorax forward vector captured at start of bout 0
     Quat rest[NUM_JOINTS];        // pose the current contraction releases back to
+
+    Quat initRelQ[NUM_JOINTS];    // combat stance at t=0 for decaying elastic posture spring
+    uint8_t plannedGesture;       // gesture planned at init/planFall (to detect explicit test overrides)
+    uint8_t agonyChain[4];        // up to 4 distinct chained situational ground micro-gestures
+    uint8_t agonyBouts;           // 0 = inert after landing, 1..4 = cumulative dying bouts
+    uint8_t reflexWound;          // 0 = brace/flail, 1 = 1-hand wound clutch, 2 = 2-hand clutch
+    uint8_t reflexSpine;          // 0 = recoil/arch back, 1 = hunch/fold, 2 = twist to wound, 3 = side slump
+    uint8_t fallStyle;            // 0..3: finish/topple direction bias (0=fwd, 1=left, 2=right, 3=diag)
+    uint8_t armReflex;            // 0..4: upper-body fall response silhouette
+    float vitality;               // 0.0 = instant dead/limp, 0.45..1.0 = active elastic resistance
+    float breathPhase;            // phase for subtle continuous living breathing/tremor micro-layer
 
     RigidBody bodies[NUM_BODIES];
     Joint joints[NUM_JOINTS];
@@ -392,22 +476,34 @@ inline uint8_t selectInitialArchetype(uint32_t seed, uint8_t hitZone, bool stand
     XorRng r{h | 1u};
     float u = r.unit01();
     if (!standing) {
-        return (u < 0.45f) ? ARCH_FOLD : (u < 0.80f) ? ARCH_SPIN : ARCH_KNEE;
+        if (u < 0.24f) return ARCH_FOLD;
+        if (u < 0.46f) return ARCH_SIDE_SLUMP;
+        if (u < 0.66f) return ARCH_SPIN;
+        if (u < 0.80f) return ARCH_FACEPLANT;
+        if (u < 0.90f) return ARCH_KNEE;
+        return ARCH_KNOCKBACK;
     }
     if (hitZone == HIT_LEG_A || hitZone == HIT_LEG_B) {
-        if (u < 0.52f) return ARCH_KNEE;
-        if (u < 0.82f) return ARCH_STAGGER;
+        if (u < 0.30f) return ARCH_KNEE;
+        if (u < 0.54f) return ARCH_SIDE_SLUMP;
+        if (u < 0.72f) return ARCH_FACEPLANT;
+        if (u < 0.86f) return ARCH_STAGGER;
         return ARCH_SPIN;
     }
     if (hitZone == HIT_ARM_A || hitZone == HIT_ARM_B) {
-        if (u < 0.50f) return ARCH_SPIN;
-        if (u < 0.80f) return ARCH_STAGGER;
-        return ARCH_FOLD;
+        if (u < 0.32f) return ARCH_SPIN;
+        if (u < 0.54f) return ARCH_SIDE_SLUMP;
+        if (u < 0.70f) return ARCH_STAGGER;
+        if (u < 0.85f) return ARCH_FOLD;
+        return ARCH_KNOCKBACK;
     }
-    if (u < 0.30f) return ARCH_STAGGER;
-    if (u < 0.56f) return ARCH_KNEE;
-    if (u < 0.78f) return ARCH_SPIN;
-    return ARCH_FOLD;
+    if (u < 0.16f) return ARCH_STAGGER;
+    if (u < 0.32f) return ARCH_KNEE;
+    if (u < 0.47f) return ARCH_SPIN;
+    if (u < 0.62f) return ARCH_FOLD;
+    if (u < 0.77f) return ARCH_SIDE_SLUMP;
+    if (u < 0.90f) return ARCH_FACEPLANT;
+    return ARCH_KNOCKBACK;
 }
 
 inline void makeCapsuleBody(RigidBody& b, Vec3 proxWorld, Vec3 distWorld, Quat qWorld,
@@ -563,6 +659,108 @@ inline void addProbe(Rig& rig, int idx, uint8_t bodyId, Vec3 worldPos, float rad
     pr.normal = {0.f, 1.f, 0.f};
 }
 
+struct LiveReflexHistory {
+    uint8_t lastFirstGestures[2] = {255, 255};
+    uint8_t gestureHistCount = 0;
+    uint8_t lastArchetypes[2] = {255, 255};
+    uint8_t archHistCount = 0;
+    uint8_t lastFallStyles[2] = {255, 255};
+    uint8_t styleHistCount = 0;
+};
+
+inline LiveReflexHistory& liveReflexHistory() {
+    static LiveReflexHistory h{};
+    return h;
+}
+
+inline void applyArchetypeInitVel(Rig& rig, bool hasHybridAngVel) {
+    if (hasHybridAngVel) return;
+    float sideSign = (rig.hitZone == HIT_ARM_A || rig.hitZone == HIT_LEG_A) ? -1.f
+                   : (rig.hitZone == HIT_ARM_B || rig.hitZone == HIT_LEG_B) ?  1.f
+                   : (rig.asymmetry >= 0.f ? 1.f : -1.f);
+    if (rig.archetype == ARCH_SPIN) {
+        rig.bodies[B_THORAX].omega.y  = clampf(rig.bodies[B_THORAX].omega.y  + sideSign * 2.6f, -12.f, 12.f);
+        rig.bodies[B_ABDOMEN].omega.y = clampf(rig.bodies[B_ABDOMEN].omega.y + sideSign * 1.8f, -12.f, 12.f);
+        rig.bodies[B_PELVIS].omega.y  = clampf(rig.bodies[B_PELVIS].omega.y  + sideSign * 0.9f, -12.f, 12.f);
+    } else if (rig.archetype == ARCH_SIDE_SLUMP) {
+        Vec3 pelvFwd = normalizeSafe(quatRotate(rig.bodies[B_PELVIS].q, {0.f, 0.f, 1.f}), {0.f, 0.f, 1.f});
+        Vec3 rollAxis = normalizeSafe({pelvFwd.x, 0.f, pelvFwd.z}, {0.f, 0.f, 1.f});
+        float rollRate = -sideSign * 1.25f;
+        rig.bodies[B_THORAX].omega  = limitVec(rig.bodies[B_THORAX].omega  + rollAxis * rollRate, 12.f);
+        rig.bodies[B_ABDOMEN].omega = limitVec(rig.bodies[B_ABDOMEN].omega + rollAxis * (rollRate * 0.75f), 12.f);
+    } else if (rig.archetype == ARCH_FACEPLANT) {
+        Vec3 pelvRight = normalizeSafe(quatRotate(rig.bodies[B_PELVIS].q, {1.f, 0.f, 0.f}), {1.f, 0.f, 0.f});
+        Vec3 pitchAxis = normalizeSafe({pelvRight.x, 0.f, pelvRight.z}, {1.f, 0.f, 0.f});
+        rig.bodies[B_THORAX].omega  = limitVec(rig.bodies[B_THORAX].omega  + pitchAxis * 1.15f, 12.f);
+        rig.bodies[B_ABDOMEN].omega = limitVec(rig.bodies[B_ABDOMEN].omega + pitchAxis * 0.85f, 12.f);
+    }
+}
+
+inline void applyLiveFallAntiRepeat(Rig& rig) {
+    LiveReflexHistory& lrh = liveReflexHistory();
+    if (rig.id <= 1) {
+        lrh.archHistCount = 0;
+        lrh.lastArchetypes[0] = lrh.lastArchetypes[1] = 255;
+        lrh.styleHistCount = 0;
+        lrh.lastFallStyles[0] = lrh.lastFallStyles[1] = 255;
+    }
+
+    uint8_t origArch = rig.archetype;
+    bool fixedArch = (origArch == ARCH_DROP || origArch == ARCH_BLAST ||
+                      rig.hitZone == HIT_HEAD || rig.hitZone == HIT_BLAST);
+
+    if (!fixedArch) {
+        auto inRecentArch = [&](uint8_t a) {
+            for (int i = 0; i < int(lrh.archHistCount); ++i) {
+                if (lrh.lastArchetypes[i] == a) return true;
+            }
+            return false;
+        };
+        if (inRecentArch(rig.archetype)) {
+            static const uint8_t legPool[]   = {ARCH_KNEE, ARCH_SIDE_SLUMP, ARCH_FACEPLANT, ARCH_STAGGER, ARCH_SPIN};
+            static const uint8_t armPool[]   = {ARCH_SPIN, ARCH_SIDE_SLUMP, ARCH_STAGGER, ARCH_FOLD, ARCH_KNOCKBACK};
+            static const uint8_t torsoPool[] = {ARCH_STAGGER, ARCH_KNEE, ARCH_SPIN, ARCH_FOLD, ARCH_SIDE_SLUMP, ARCH_FACEPLANT, ARCH_KNOCKBACK};
+            const uint8_t* pool = torsoPool;
+            int poolN = int(sizeof(torsoPool) / sizeof(torsoPool[0]));
+            if (rig.hitZone == HIT_LEG_A || rig.hitZone == HIT_LEG_B) {
+                pool = legPool;
+                poolN = int(sizeof(legPool) / sizeof(legPool[0]));
+            } else if (rig.hitZone == HIT_ARM_A || rig.hitZone == HIT_ARM_B) {
+                pool = armPool;
+                poolN = int(sizeof(armPool) / sizeof(armPool[0]));
+            }
+            uint8_t cands[NUM_ARCHETYPES]{};
+            int nc = 0;
+            for (int i = 0; i < poolN; ++i) {
+                if (!inRecentArch(pool[i])) cands[nc++] = pool[i];
+            }
+            uint32_t h = (rig.pattern ^ 0x6c8e9cf5u ^ (rig.seed * 0x27d4eb2du));
+            h ^= h >> 16; h *= 0x7feb352du; h ^= h >> 15;
+            if (nc > 0) {
+                rig.archetype = cands[h % unsigned(nc)];
+            } else {
+                rig.archetype = pool[h % unsigned(poolN)];
+            }
+        }
+        lrh.lastArchetypes[1] = lrh.lastArchetypes[0];
+        lrh.lastArchetypes[0] = rig.archetype;
+        if (lrh.archHistCount < 2) ++lrh.archHistCount;
+    }
+
+    if (lrh.styleHistCount > 0 && rig.fallStyle == lrh.lastFallStyles[0]) {
+        uint32_t h = (rig.pattern ^ 0x3c6ef372u ^ (rig.id * 0x9e3779b9u));
+        uint8_t nextStyle = uint8_t((rig.fallStyle + 1u + (h % 3u)) % 4u);
+        rig.fallStyle = nextStyle;
+    }
+    lrh.lastFallStyles[1] = lrh.lastFallStyles[0];
+    lrh.lastFallStyles[0] = rig.fallStyle;
+    if (lrh.styleHistCount < 2) ++lrh.styleHistCount;
+
+    if (rig.archetype != origArch) {
+        applyArchetypeInitVel(rig, false);
+    }
+}
+
 inline bool initRigFromGraphicBones(Rig& rig, const RbConfig& cfg, uint32_t fallId, uint32_t seed,
                                     uint8_t hitZone, Vec3 hitDir,
                                     const Vec3 bonePos[NUM_BONES], const Quat boneRot[NUM_BONES],
@@ -663,11 +861,11 @@ inline bool initRigFromGraphicBones(Rig& rig, const RbConfig& cfg, uint32_t fall
     initJoint(rig, J_WRIST_R, B_FARM_R, B_HAND_R, bonePos[20], qArmR,      qArmR, -52,  58, -24,  24, -18, 18, false, 0.52f, rig.seed, jv);
 
     // Legs (all canonical Identity refs! Hip: -X = flex forward, L -Z / R +Z = abduct out; Knee: +X = bend backward; Ankle: +X = plantarflex)
-    initJoint(rig, J_HIP_L,   B_PELVIS,  B_THIGH_L, bonePos[10], quatIdentity(), quatIdentity(), -98,  22, -42, 16, -30, 30, false, 0.48f, rig.seed, jv);
+    initJoint(rig, J_HIP_L,   B_PELVIS,  B_THIGH_L, bonePos[10], quatIdentity(), quatIdentity(), -98,  22, -42, 28, -30, 30, false, 0.48f, rig.seed, jv);
     initJoint(rig, J_KNEE_L,  B_THIGH_L, B_SHIN_L,  bonePos[2],  quatIdentity(), quatIdentity(),  -2, 124,  -3,  3,  -8,  8, true,  0.45f, rig.seed, jv);
     initJoint(rig, J_ANKLE_L, B_SHIN_L,  B_FOOT_L,  bonePos[0],  quatIdentity(), quatIdentity(), -26,  42, -16, 16, -14, 14, false, 0.58f, rig.seed, jv);
 
-    initJoint(rig, J_HIP_R,   B_PELVIS,  B_THIGH_R, bonePos[11], quatIdentity(), quatIdentity(), -98,  22, -16, 42, -30, 30, false, 0.48f, rig.seed, jv);
+    initJoint(rig, J_HIP_R,   B_PELVIS,  B_THIGH_R, bonePos[11], quatIdentity(), quatIdentity(), -98,  22, -28, 42, -30, 30, false, 0.48f, rig.seed, jv);
     initJoint(rig, J_KNEE_R,  B_THIGH_R, B_SHIN_R,  bonePos[3],  quatIdentity(), quatIdentity(),  -2, 124,  -3,  3,  -8,  8, true,  0.45f, rig.seed, jv);
     initJoint(rig, J_ANKLE_R, B_SHIN_R,  B_FOOT_R,  bonePos[1],  quatIdentity(), quatIdentity(), -26,  42, -16, 16, -14, 14, false, 0.58f, rig.seed, jv);
 
@@ -690,6 +888,134 @@ inline bool initRigFromGraphicBones(Rig& rig, const RbConfig& cfg, uint32_t fall
     setJointElasticity(rig.joints[J_KNEE_R],    0.00f, 0.16f, 0.00f, 0.00f, 0.18f, 14.f,  9.f);
     setJointElasticity(rig.joints[J_ANKLE_L],   0.16f, 0.16f, 0.18f, 0.18f, 0.18f,  5.f,  3.2f);
     setJointElasticity(rig.joints[J_ANKLE_R],   0.16f, 0.16f, 0.18f, 0.18f, 0.18f,  5.f,  3.2f);
+
+    // 5b. Capture combat stance for decaying elastic posture spring & seed live-XPBD reflex profile.
+    for (int jIdx = 0; jIdx < NUM_JOINTS; ++jIdx) {
+        const Joint& j = rig.joints[jIdx];
+        Quat qJA = quatMul(rig.bodies[j.parent].q, j.qParentRef);
+        Quat qJB = quatMul(rig.bodies[j.child].q, j.qChildRef);
+        Quat qr = quatMul(quatConj(qJA), qJB);
+        if (qr.w < 0.f) qr = {-qr.x, -qr.y, -qr.z, -qr.w};
+        rig.initRelQ[jIdx] = quatNormalize(qr);
+    }
+    {
+        LiveReflexHistory& lrh = liveReflexHistory();
+        if (fallId <= 1) {
+            lrh.gestureHistCount = 0;
+            lrh.lastFirstGestures[0] = lrh.lastFirstGestures[1] = 255;
+        }
+        uint32_t rh = (rig.pattern ^ 0x91e10da5u ^ (rig.seed * 0x85ebca6bu) ^ uint32_t(hitZone * 0x27d4eb2du));
+        rh ^= rh >> 16; rh *= 0x7feb352du; rh ^= rh >> 15;
+        XorRng rrng{rh | 1u};
+        rig.breathPhase = rrng.unit01() * 2.f * PI_F;
+
+        auto pickDistinct = [&](const Gesture* pool, int n, uint8_t* used, int usedN,
+                                const uint8_t* avoidList, int avoidN) -> uint8_t {
+            uint8_t cands[NUM_GESTURES]{};
+            int nc = 0;
+            for (int i = 0; i < n; ++i) {
+                uint8_t g = uint8_t(pool[i]);
+                bool avoided = false;
+                for (int a = 0; a < avoidN; ++a) if (avoidList[a] == g) { avoided = true; break; }
+                if (avoided) continue;
+                bool dup = false;
+                for (int u = 0; u < usedN; ++u) if (used[u] == g) { dup = true; break; }
+                if (!dup) cands[nc++] = g;
+            }
+            if (nc == 0) {
+                for (int i = 0; i < n; ++i) {
+                    uint8_t g = uint8_t(pool[i]);
+                    bool dup = false;
+                    for (int u = 0; u < usedN; ++u) if (used[u] == g) { dup = true; break; }
+                    if (!dup) cands[nc++] = g;
+                }
+            }
+            return (nc > 0) ? cands[unsigned(rrng.unit01() * float(nc)) % unsigned(nc)]
+                            : uint8_t(pool[unsigned(rrng.unit01() * float(n)) % unsigned(n)]);
+        };
+
+        static const Gesture dramaticPool[] = {CLUTCH, ROLL, CURL, DRAW, CLENCH, FLEX, EXTEND, REACH, WRITHE, PROP};
+        static const Gesture armOpenPool[]  = {CLUTCH, WRITHE, ROLL, CLENCH, PROP, FLEX, REACH};
+        static const Gesture legOpenPool[]  = {CLUTCH, DRAW, CURL, ROLL, WRITHE, EXTEND, PROP};
+        static const Gesture relaxPool[]    = {SPRAWL, SIGH, EXTEND};
+
+        if (rig.archetype == ARCH_DROP || hitZone == HIT_HEAD) {
+            rig.vitality = 0.f;
+            rig.reflexWound = 0;
+            rig.reflexSpine = 0;
+            if (rrng.unit01() < 0.55f) {
+                rig.agonyBouts = 0;
+            } else {
+                rig.agonyBouts = uint8_t(1 + (rrng.unit01() < 0.35f ? 1 : 0));
+                for (int b = 0; b < int(rig.agonyBouts); ++b)
+                    rig.agonyChain[b] = pickDistinct(relaxPool, 3, rig.agonyChain, b, nullptr, 0);
+            }
+        } else if (hitZone == HIT_BLAST) {
+            rig.vitality = 0.35f + 0.30f * rrng.unit01();
+            rig.reflexWound = uint8_t(rrng.unit01() < 0.5f ? 0 : 2);
+            rig.reflexSpine = uint8_t(unsigned(rrng.unit01() * 4.f) % 4u);
+            static const Gesture blastPool[] = {ROLL, CURL, CLUTCH, WRITHE, EXTEND, SPRAWL, SIGH};
+            rig.agonyBouts = uint8_t(unsigned(rrng.unit01() * 3.f)); // 0..2
+            for (int b = 0; b < int(rig.agonyBouts); ++b) {
+                const Gesture* p = (b == 0) ? blastPool : relaxPool;
+                int pn = (b == 0) ? 5 : 3;
+                rig.agonyChain[b] = pickDistinct(p, pn, rig.agonyChain, b, nullptr, 0);
+            }
+        } else if (rrng.unit01() < 0.09f) {
+            rig.vitality = 0.20f;
+            rig.reflexWound = 0;
+            rig.reflexSpine = 3;
+            rig.agonyBouts = 0;
+        } else {
+            rig.vitality = 0.55f + 0.45f * rrng.unit01();
+            rig.reflexWound = uint8_t(unsigned(rrng.unit01() * 3.f) % 3u);
+            rig.reflexSpine = uint8_t(unsigned(rrng.unit01() * 4.f) % 4u);
+            float bu = rrng.unit01();
+            rig.agonyBouts = uint8_t(bu < 0.22f ? 2 : (bu < 0.60f ? 3 : 4)); // biased toward 3..4 bouts
+            for (int b = 0; b < int(rig.agonyBouts); ++b) {
+                if (b == 0) {
+                    bool useZonePool = (rrng.unit01() < 0.55f);
+                    const Gesture* openP = dramaticPool;
+                    int openN = 10;
+                    if (useZonePool && (hitZone == HIT_ARM_A || hitZone == HIT_ARM_B)) {
+                        openP = armOpenPool;
+                        openN = 7;
+                    } else if (useZonePool && (hitZone == HIT_LEG_A || hitZone == HIT_LEG_B)) {
+                        openP = legOpenPool;
+                        openN = 7;
+                    }
+                    rig.agonyChain[b] = pickDistinct(openP, openN, rig.agonyChain, 0,
+                                                     lrh.lastFirstGestures, int(lrh.gestureHistCount));
+                } else if (b == int(rig.agonyBouts) - 1 && rig.agonyBouts >= 3 && rrng.unit01() < 0.55f) {
+                    // Pick from relaxPool without duplicating; if all relax gestures are already used, fall back to dramaticPool.
+                    uint8_t cand = 255;
+                    uint8_t rc[3]{};
+                    int nr = 0;
+                    for (int i = 0; i < 3; ++i) {
+                        uint8_t g = uint8_t(relaxPool[i]);
+                        bool dup = false;
+                        for (int u = 0; u < b; ++u) if (rig.agonyChain[u] == g) { dup = true; break; }
+                        if (!dup) rc[nr++] = g;
+                    }
+                    if (nr > 0) {
+                        cand = rc[unsigned(rrng.unit01() * float(nr)) % unsigned(nr)];
+                    } else {
+                        cand = pickDistinct(dramaticPool, 10, rig.agonyChain, b, nullptr, 0);
+                    }
+                    rig.agonyChain[b] = cand;
+                } else {
+                    rig.agonyChain[b] = pickDistinct(dramaticPool, 10, rig.agonyChain, b, nullptr, 0);
+                }
+            }
+            lrh.lastFirstGestures[1] = lrh.lastFirstGestures[0];
+            lrh.lastFirstGestures[0] = rig.agonyChain[0];
+            if (lrh.gestureHistCount < 2) ++lrh.gestureHistCount;
+        }
+        rig.gesture = (rig.agonyBouts == 0) ? STILL : Gesture(rig.agonyChain[0]);
+        rig.plannedGesture = uint8_t(rig.gesture);
+        rig.fallStyle = uint8_t(unsigned(rrng.unit01() * 4.f) % 4u);
+        rig.armReflex = uint8_t(unsigned(rrng.unit01() * 5.f) % 5u);
+    }
 
     // 6. Bind offsets so t=0 reproduces boneRot[0..22] identically, relaxing helper clavicle/lumbar offsets gradually.
     for (int g = 0; g < NUM_BONES; ++g) {
@@ -760,8 +1086,8 @@ inline bool initRigFromGraphicBones(Rig& rig, const RbConfig& cfg, uint32_t fall
     Vec3 carryLin = inheritedVel * clampf(cfg.inertiaPercent * 0.01f, 0.4f, 1.5f);
     carryLin = limitVec(carryLin, 5.5f);
     float spinMult = (rig.archetype == ARCH_DROP) ? 0.35f : 1.f;
-    float bodySpin = cfg.bodyVar * 0.018f * spinMult;
-    float armSpin = cfg.armVar * 0.024f * spinMult;
+    float bodySpin = cfg.bodyVar * ((rig.archetype == ARCH_DROP) ? 0.018f : 0.022f) * spinMult;
+    float armSpin = cfg.armVar * ((rig.archetype == ARCH_DROP) ? 0.024f : 0.032f) * spinMult;
     Vec3 torsoSpin{rng.signedUnit() * bodySpin * 0.6f, rng.signedUnit() * bodySpin * 1.1f, rng.signedUnit() * bodySpin * 0.6f};
     float hybridScale = clampf(cfg.motionCarry * 0.01f, 0.f, 1.f);
 
@@ -782,14 +1108,7 @@ inline bool initRigFromGraphicBones(Rig& rig, const RbConfig& cfg, uint32_t fall
             b.omega = {rng.signedUnit() * bodySpin * 0.5f, rng.signedUnit() * bodySpin * 0.5f, rng.signedUnit() * bodySpin * 0.3f};
         }
     }
-    if (rig.archetype == ARCH_SPIN && !hybridAngVel) {
-        float spinSign = (rig.hitZone == HIT_ARM_A) ? -1.f
-                       : (rig.hitZone == HIT_ARM_B) ?  1.f
-                       : (rig.asymmetry >= 0.f ? 1.f : -1.f);
-        rig.bodies[B_THORAX].omega.y  = clampf(rig.bodies[B_THORAX].omega.y  + spinSign * 2.6f, -12.f, 12.f);
-        rig.bodies[B_ABDOMEN].omega.y = clampf(rig.bodies[B_ABDOMEN].omega.y + spinSign * 1.8f, -12.f, 12.f);
-        rig.bodies[B_PELVIS].omega.y  = clampf(rig.bodies[B_PELVIS].omega.y  + spinSign * 0.9f, -12.f, 12.f);
-    }
+    applyArchetypeInitVel(rig, hybridAngVel != nullptr);
     return true;
 }
 
@@ -816,15 +1135,147 @@ inline void applyHitSlotToRig(Rig& rig, const RbConfig& cfg, int nativePtIndex,
         cleanAcc.y = (cleanAcc.y > 0.f) ? cleanAcc.y * 0.04f : cleanAcc.y * 0.65f;
     }
 
-    // Apply physical impulse J = dv * m across target body + mild core coupling (torques the spine/limb naturally).
+    // Apply physical impulse J = dv * m across target body + realistic skeletal coupling.
     Vec3 dv = limitVec(cleanAcc * effDur, isBlast ? 7.5f : 5.2f);
-    b.v = limitVec(b.v + dv, 12.f);
+    bool armHitBody = !isBlast && (bid >= B_UARM_L && bid <= B_HAND_R);
+    bool legHitBody = !isBlast && (bid == B_THIGH_L || bid == B_THIGH_R || bid == B_SHIN_L || bid == B_SHIN_R);
+    bool headHitBody = !isBlast && (bid == B_HEAD || bid == B_NECK);
+    bool initialFatal = !isBlast && !rig.wokenFromSleep && rig.age < 0.12f;
+
+    float hitBodyScale = 1.0f;
+    float coreNeighborScale = 0.40f;
+    float pitchScale = 1.0f;
+    Vec3 effDv = dv;
+
+    if (initialFatal) {
+        Vec3 pelvFwd = normalizeSafe(quatRotate(rig.bodies[B_PELVIS].q, {0.f, 0.f, 1.f}), {0.f, 0.f, 1.f});
+        Vec3 pelvFwdXZ = normalizeSafe({pelvFwd.x, 0.f, pelvFwd.z}, {0.f, 0.f, 1.f});
+        Vec3 pelvRight = normalizeSafe(quatRotate(rig.bodies[B_PELVIS].q, {1.f, 0.f, 0.f}), {1.f, 0.f, 0.f});
+        Vec3 pelvRightXZ = normalizeSafe({pelvRight.x, 0.f, pelvRight.z}, {1.f, 0.f, 0.f});
+        float sideSign = (rig.hitZone == HIT_ARM_A || rig.hitZone == HIT_LEG_A) ? -1.f
+                       : (rig.hitZone == HIT_ARM_B || rig.hitZone == HIT_LEG_B) ?  1.f
+                       : (rig.asymmetry >= 0.f ? 1.f : -1.f);
+        float absAsym = fabsf(rig.asymmetry);
+
+        switch (rig.archetype) {
+            case ARCH_DROP:
+                hitBodyScale = headHitBody ? 0.85f : 0.28f;
+                coreNeighborScale = 0.14f;
+                pitchScale = 0.25f;
+                {
+                    float tipDir = (rig.fallStyle == 0) ? 1.f : (rig.fallStyle == 1 ? -1.f : 0.6f);
+                    Vec3 tipAxis = (rig.fallStyle == 1 || rig.fallStyle == 2) ? pelvFwdXZ : pelvRightXZ;
+                    float tipW = (0.9f + 0.5f * absAsym) * tipDir;
+                    rig.bodies[B_THORAX].omega  = limitVec(rig.bodies[B_THORAX].omega  + tipAxis * tipW, 14.f);
+                    rig.bodies[B_ABDOMEN].omega = limitVec(rig.bodies[B_ABDOMEN].omega + tipAxis * (tipW * 0.7f), 14.f);
+                }
+                break;
+            case ARCH_FOLD:
+                hitBodyScale = 0.14f;
+                coreNeighborScale = 0.06f;
+                pitchScale = 0.10f;
+                rig.bodies[B_THORAX].omega  = limitVec(rig.bodies[B_THORAX].omega  + pelvRightXZ * 2.0f + Vec3{0.f, rig.asymmetry * 0.8f, 0.f}, 14.f);
+                rig.bodies[B_ABDOMEN].omega = limitVec(rig.bodies[B_ABDOMEN].omega + pelvRightXZ * 1.4f + Vec3{0.f, rig.asymmetry * 0.5f, 0.f}, 14.f);
+                break;
+            case ARCH_KNEE:
+                hitBodyScale = 0.16f;
+                coreNeighborScale = 0.08f;
+                pitchScale = 0.12f;
+                rig.bodies[B_PELVIS].v.y  -= 0.55f;
+                rig.bodies[B_ABDOMEN].v.y -= 0.55f;
+                if (rig.fallStyle == 0) {
+                    rig.bodies[B_THORAX].omega  = limitVec(rig.bodies[B_THORAX].omega  + pelvRightXZ * 1.5f, 14.f);
+                    rig.bodies[B_ABDOMEN].omega = limitVec(rig.bodies[B_ABDOMEN].omega + pelvRightXZ * 1.1f, 14.f);
+                } else if (rig.fallStyle == 1) {
+                    rig.bodies[B_THORAX].omega  = limitVec(rig.bodies[B_THORAX].omega  + pelvFwdXZ * 1.8f, 14.f);
+                    rig.bodies[B_ABDOMEN].omega = limitVec(rig.bodies[B_ABDOMEN].omega + pelvFwdXZ * 1.2f, 14.f);
+                } else if (rig.fallStyle == 2) {
+                    rig.bodies[B_THORAX].omega  = limitVec(rig.bodies[B_THORAX].omega  - pelvFwdXZ * 1.8f, 14.f);
+                    rig.bodies[B_ABDOMEN].omega = limitVec(rig.bodies[B_ABDOMEN].omega - pelvFwdXZ * 1.2f, 14.f);
+                } else {
+                    Vec3 diag = normalizeSafe(pelvRightXZ + pelvFwdXZ * sideSign, pelvRightXZ);
+                    rig.bodies[B_THORAX].omega  = limitVec(rig.bodies[B_THORAX].omega  + diag * 1.6f, 14.f);
+                    rig.bodies[B_ABDOMEN].omega = limitVec(rig.bodies[B_ABDOMEN].omega + diag * 1.2f, 14.f);
+                }
+                break;
+            case ARCH_FACEPLANT: {
+                hitBodyScale = 0.08f;
+                coreNeighborScale = 0.04f;
+                pitchScale = 0.06f;
+                Vec3 lunge = pelvFwdXZ * (1.05f + 0.35f * absAsym) + pelvRightXZ * (0.40f * rig.asymmetry);
+                rig.bodies[B_THORAX].v  = limitVec(rig.bodies[B_THORAX].v  + lunge, 12.f);
+                rig.bodies[B_ABDOMEN].v = limitVec(rig.bodies[B_ABDOMEN].v + lunge, 12.f);
+                rig.bodies[B_PELVIS].v  = limitVec(rig.bodies[B_PELVIS].v  + lunge * 0.85f, 12.f);
+                rig.bodies[B_THORAX].omega  = limitVec(rig.bodies[B_THORAX].omega  + pelvRightXZ * 3.4f, 14.f);
+                rig.bodies[B_ABDOMEN].omega = limitVec(rig.bodies[B_ABDOMEN].omega + pelvRightXZ * 3.0f, 14.f);
+                rig.bodies[B_PELVIS].omega  = limitVec(rig.bodies[B_PELVIS].omega  + pelvRightXZ * 1.8f, 14.f);
+                break;
+            }
+            case ARCH_SIDE_SLUMP: {
+                hitBodyScale = 0.14f;
+                coreNeighborScale = 0.06f;
+                pitchScale = 0.12f;
+                Vec3 latV = pelvRightXZ * (sideSign * (1.35f + 0.45f * absAsym));
+                rig.bodies[B_THORAX].v  = limitVec(rig.bodies[B_THORAX].v  + latV, 12.f);
+                rig.bodies[B_ABDOMEN].v = limitVec(rig.bodies[B_ABDOMEN].v + latV, 12.f);
+                rig.bodies[B_PELVIS].v  = limitVec(rig.bodies[B_PELVIS].v  + latV * 0.55f, 12.f);
+                rig.bodies[B_THORAX].omega  = limitVec(rig.bodies[B_THORAX].omega  - pelvFwdXZ * (sideSign * 4.2f) + Vec3{0.f, sideSign * 1.4f, 0.f}, 14.f);
+                rig.bodies[B_ABDOMEN].omega = limitVec(rig.bodies[B_ABDOMEN].omega - pelvFwdXZ * (sideSign * 3.8f) + Vec3{0.f, sideSign * 0.9f, 0.f}, 14.f);
+                rig.bodies[B_PELVIS].omega  = limitVec(rig.bodies[B_PELVIS].omega  - pelvFwdXZ * (sideSign * 2.4f), 14.f);
+                break;
+            }
+            case ARCH_SPIN: {
+                hitBodyScale = 0.24f;
+                coreNeighborScale = 0.10f;
+                pitchScale = 0.20f;
+                float spinW = sideSign * (5.0f + 1.8f * absAsym);
+                rig.bodies[B_THORAX].omega  = limitVec(rig.bodies[B_THORAX].omega  + Vec3{0.f, spinW, 0.f} - pelvFwdXZ * (sideSign * 1.4f), 14.f);
+                rig.bodies[B_ABDOMEN].omega = limitVec(rig.bodies[B_ABDOMEN].omega + Vec3{0.f, 3.4f * sideSign, 0.f}, 14.f);
+                rig.bodies[B_PELVIS].omega  = limitVec(rig.bodies[B_PELVIS].omega  + Vec3{0.f, 1.8f * sideSign, 0.f}, 14.f);
+                break;
+            }
+            case ARCH_STAGGER: {
+                hitBodyScale = 0.58f;
+                coreNeighborScale = 0.25f;
+                pitchScale = 0.45f;
+                Vec3 dvXZ = {dv.x, 0.f, dv.z};
+                if (lenSq(dvXZ) > 1.e-4f) {
+                    Vec3 dvXZDir = normalizeSafe(dvXZ, pelvFwdXZ * -1.f);
+                    if (dot(dvXZDir, pelvFwdXZ) < -0.35f) {
+                        float deflDeg = (35.f + 40.f * absAsym) * sideSign;
+                        Vec3 rotH = quatRotate(quatFromAxisAngle({0.f, 1.f, 0.f}, deflDeg * DEG2RAD), dvXZ);
+                        effDv.x = rotH.x;
+                        effDv.z = rotH.z;
+                    }
+                }
+                rig.bodies[B_THORAX].omega  = limitVec(rig.bodies[B_THORAX].omega  + Vec3{0.f, rig.asymmetry * 1.6f, 0.f}, 14.f);
+                rig.bodies[B_ABDOMEN].omega = limitVec(rig.bodies[B_ABDOMEN].omega + Vec3{0.f, rig.asymmetry * 1.0f, 0.f}, 14.f);
+                break;
+            }
+            case ARCH_KNOCKBACK:
+                hitBodyScale = 0.90f;
+                coreNeighborScale = 0.38f;
+                pitchScale = 0.95f;
+                rig.bodies[B_THORAX].omega  = limitVec(rig.bodies[B_THORAX].omega  + Vec3{0.f, rig.asymmetry * 2.2f, 0.f} + pelvFwdXZ * (rig.asymmetry * 1.4f), 14.f);
+                rig.bodies[B_ABDOMEN].omega = limitVec(rig.bodies[B_ABDOMEN].omega + Vec3{0.f, rig.asymmetry * 1.4f, 0.f}, 14.f);
+                break;
+            default:
+                break;
+        }
+    }
+
+    b.v = limitVec(b.v + effDv * hitBodyScale, 12.f);
     if (!isBlast && (bid == B_THORAX || bid == B_ABDOMEN || bid == B_PELVIS)) {
         const int coreNeighbors[3] = {B_PELVIS, B_ABDOMEN, B_THORAX};
         for (int k = 0; k < 3; ++k) {
             int nb = coreNeighbors[k];
-            if (nb != bid) rig.bodies[nb].v = limitVec(rig.bodies[nb].v + dv * 0.40f, 12.f);
+            if (nb != bid) rig.bodies[nb].v = limitVec(rig.bodies[nb].v + effDv * coreNeighborScale, 12.f);
         }
+    } else if (armHitBody) {
+        rig.bodies[B_THORAX].v = limitVec(rig.bodies[B_THORAX].v + effDv * 0.42f, 12.f);
+        rig.bodies[B_ABDOMEN].v = limitVec(rig.bodies[B_ABDOMEN].v + effDv * 0.22f, 12.f);
+    } else if (legHitBody) {
+        rig.bodies[B_PELVIS].v = limitVec(rig.bodies[B_PELVIS].v + effDv * 0.28f, 12.f);
     }
 
     if (lenSq(rig.hitDir) < 1.e-4f && lenSq(cleanAcc) > 1.e-4f) {
@@ -832,13 +1283,21 @@ inline void applyHitSlotToRig(Rig& rig, const RbConfig& cfg, int nativePtIndex,
     }
 
     // Apply realistic off-center rotational torque for shoulder/torso/head hits so hit side whips back.
-    Vec3 impDir = normalizeSafe(dv, {0.f, 0.f, 1.f});
+    Vec3 impDir = normalizeSafe(effDv, {0.f, 0.f, 1.f});
     Vec3 lever = b.x - rig.bodies[B_PELVIS].x;
     Vec3 spinAxis = cross(lever, impDir);
     if (lenSq(spinAxis) > 1.e-5f) {
-        Vec3 addW = limitVec(normalizeSafe(spinAxis, {0.f, 1.f, 0.f}) * (len(dv) * 1.4f), 6.f);
+        Vec3 normAxis = normalizeSafe(spinAxis, {0.f, 1.f, 0.f});
+        float torqueScale = armHitBody ? 1.85f : (1.4f * pitchScale);
+        float torqueCap = armHitBody ? 7.5f : (6.f * pitchScale);
+        Vec3 addW = limitVec(normAxis * (len(effDv) * torqueScale), fmaxf(torqueCap, 0.1f));
         rig.bodies[B_THORAX].omega = limitVec(rig.bodies[B_THORAX].omega + addW, 14.f);
-        rig.bodies[B_ABDOMEN].omega = limitVec(rig.bodies[B_ABDOMEN].omega + addW * 0.6f, 14.f);
+        rig.bodies[B_ABDOMEN].omega = limitVec(rig.bodies[B_ABDOMEN].omega + addW * (armHitBody ? (4.2f / 7.5f) : 0.6f), 14.f);
+        if (headHitBody) {
+            Vec3 headW = limitVec(normAxis * (len(effDv) * 1.6f), 7.5f);
+            rig.bodies[B_HEAD].omega = limitVec(rig.bodies[B_HEAD].omega + headW * 1.15f, 14.f);
+            rig.bodies[B_NECK].omega = limitVec(rig.bodies[B_NECK].omega + headW * 0.65f, 14.f);
+        }
     }
     if (isBlast) {
         for (int i = 0; i < NUM_BODIES; ++i) {

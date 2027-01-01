@@ -372,12 +372,35 @@ inline void refreshWorldContacts(Rig& rig, const RbConfig& cfg,
         if (rig.numContacts >= MAX_CONTACTS) return;
         float slopeFric = 0.55f + 0.45f * smoothStep((n.y - 0.25f) / 0.60f);
         float limbFric = 1.f;
-        if (rig.age > 1.0f && rig.grip.handBody == 0) {
+        bool agonyDone = rig.stopped || cfg.reactionMode != 3 || rig.gesture == STILL;
+        if (rig.agonyActive) {
+            bool isRollLike = (rig.bout > 0 && rig.bout <= 4);
+            Gesture curG = (uint8_t(rig.gesture) != rig.plannedGesture)
+                         ? rig.gesture
+                         : (isRollLike ? Gesture(rig.agonyChain[rig.bout - 1]) : rig.gesture);
+            if (curG != SIGH && curG != SPRAWL) {
+                if (pr.bodyId >= B_UARM_L) {
+                    limbFric *= 0.55f;
+                } else if (curG == ROLL || curG == CURL || curG == WRITHE || curG == PROP) {
+                    limbFric *= 0.70f;
+                }
+            }
+        } else if (rig.age > 1.0f && agonyDone && rig.grip.handBody == 0) {
             bool highArm = (pr.bodyId >= B_UARM_L && pr.bodyId <= B_HAND_R &&
                             curWorld.y > rig.bodies[B_THORAX].x.y + 0.28f);
             bool highLeg = (pr.bodyId >= B_THIGH_L && pr.bodyId <= B_FOOT_R &&
                             curWorld.y > rig.bodies[B_PELVIS].x.y + 0.28f);
             if (highArm || highLeg) limbFric = 0.25f;
+        }
+        if (rig.age > 1.2f && agonyDone && !rig.agonyActive && rig.grip.handBody == 0 &&
+            (pr.bodyId == B_SHIN_L || pr.bodyId == B_FOOT_L ||
+             pr.bodyId == B_SHIN_R || pr.bodyId == B_FOOT_R)) {
+            Vec3 thorFwd = quatRotate(rig.bodies[B_THORAX].q, {0.f, 0.f, 1.f});
+            if (thorFwd.y > 0.25f) {
+                int shinId = (pr.bodyId == B_SHIN_L || pr.bodyId == B_FOOT_L) ? B_SHIN_L : B_SHIN_R;
+                float kneeY = bodyEndpointWorld(rig.bodies[shinId], false, false).y;
+                if (kneeY > rig.bodies[B_PELVIS].x.y + 0.18f) limbFric = fminf(limbFric, 0.20f);
+            }
         }
         float fricScale = slopeFric * hangFric * limbFric;
         WorldContact& wc = rig.contacts[rig.numContacts++];
@@ -784,6 +807,45 @@ inline void stepRigidBodySubstep(Rig& rig, const RbConfig& cfg, float h, int hp,
         }
     }
 
+    // 7a2. Release tented supine knees and upturned supine/prone boots (pure angular torque, zero net linear force)
+    bool agonyDone = rig.stopped || cfg.reactionMode != 3 || rig.gesture == STILL;
+    bool elevatedLimb = false;
+    if (coreSupported && agonyDone && !rig.agonyActive && !rig.inWater && rig.age > 1.2f) {
+        bool supine = quatRotate(rig.bodies[B_THORAX].q, {0.f, 0.f, 1.f}).y > 0.25f;
+        float pelvY = rig.bodies[B_PELVIS].x.y;
+        const RigidBody& pelvB = rig.bodies[B_PELVIS];
+        Vec3 rollAxis = normalizeSafe(quatRotate(pelvB.q, {0.f, 1.f, 0.f}), {0.f, 1.f, 0.f});
+        rollAxis.y = 0.f;
+        bool hasRollAxis = (lenSq(rollAxis) > 1.e-4f);
+        if (hasRollAxis) rollAxis = normalizeSafe(rollAxis, {0.f, 0.f, 1.f});
+        for (int s = 0; s < 2; ++s) {
+            int thighId = s ? B_THIGH_R : B_THIGH_L;
+            int shinId  = s ? B_SHIN_R  : B_SHIN_L;
+            int footId  = s ? B_FOOT_R  : B_FOOT_L;
+            RigidBody& thigh = rig.bodies[thighId];
+            RigidBody& shin  = rig.bodies[shinId];
+            Vec3 kneePos = bodyEndpointWorld(shin, false, false);
+            float kneeY = kneePos.y;
+            float footY = rig.bodies[footId].x.y;
+            Vec3 shinDir = rig.bodies[footId].x - kneePos;
+            bool tentedKnee = supine && (kneeY > pelvY + 0.20f);
+            bool upturnedBoot = (footY > pelvY + 0.13f) && (shinDir.y > 0.12f);
+            if (tentedKnee || upturnedBoot) {
+                elevatedLimb = true;
+                if (tentedKnee && hasRollAxis && lenSq(thigh.v) < 0.12f && lenSq(shin.v) < 0.12f) {
+                    float sign = s ? -1.f : 1.f;
+                    thigh.omega = limitVec(thigh.omega + rollAxis * (sign * 4.0f * h), 28.f);
+                    shin.omega  = limitVec(shin.omega  + rollAxis * (sign * 2.5f * h), 28.f);
+                }
+                if (upturnedBoot && lenSq(shin.v) < 0.16f) {
+                    Vec3 extAxis = normalizeSafe(quatRotate(thigh.q, {-1.f, 0.f, 0.f}), {-1.f, 0.f, 0.f});
+                    shin.omega = limitVec(shin.omega + extAxis * (24.0f * h), 28.f);
+                    rig.bodies[footId].omega = limitVec(rig.bodies[footId].omega + extAxis * (16.0f * h), 28.f);
+                }
+            }
+        }
+    }
+
     // 7b. Grounded / stacked rolling resistance so resting capsules stop rolling cleanly
     float rollBase = 5.5f + 6.0f * clampf(cfg.groundFriction * 0.01f, 0.f, 1.f);
     for (int i = 0; i < NUM_BODIES; ++i) {
@@ -791,8 +853,8 @@ inline void stepRigidBodySubstep(Rig& rig, const RbConfig& cfg, float h, int hp,
         if (!b.grounded && !b.selfTouched) continue;
         float rDamp = b.grounded ? rollBase : (rollBase * 0.45f);
         if (rig.agonyActive) {
-            rDamp *= (i <= B_THORAX) ? 0.35f : 0.75f;
-        } else if (lenSq(b.v) < 0.09f && lenSq(b.omega) < 2.25f) {
+            rDamp *= (i <= B_THORAX) ? 0.35f : (i >= B_THIGH_L ? 0.88f : 0.65f);
+        } else if (!(elevatedLimb && i >= B_THIGH_L) && lenSq(b.v) < 0.09f && lenSq(b.omega) < 2.25f) {
             rDamp *= 2.2f;
         }
         b.omega = b.omega * clampf(1.f - rDamp * h, 0.25f, 1.f);
@@ -834,9 +896,17 @@ inline void stepRigidBodySubstep(Rig& rig, const RbConfig& cfg, float h, int hp,
     }
     float linKeep = clampf(1.f - linDrag * h, 0.2f, 1.f);
     float angKeep = clampf(1.f - angDrag * h, 0.2f, 1.f);
+    float legLinKeep = elevatedLimb ? clampf(1.f - (rig.inWater ? 3.6f : 0.16f) * h, 0.2f, 1.f) : linKeep;
+    float legAngKeep = elevatedLimb ? clampf(1.f - (rig.inWater ? 4.6f : 0.45f) * h, 0.2f, 1.f) : angKeep;
+    float agonyLegLinKeep = clampf(1.f - 4.3f * h, 0.2f, 1.f);
+    float agonyLegAngKeep = clampf(1.f - 5.6f * h, 0.2f, 1.f);
     for (int i = 0; i < NUM_BODIES; ++i) {
-        rig.bodies[i].v = rig.bodies[i].v * linKeep;
-        rig.bodies[i].omega = rig.bodies[i].omega * angKeep;
+        bool useElevated = (elevatedLimb && i >= B_THIGH_L);
+        bool useAgonyLeg = (!rig.inWater && rig.agonyActive && i >= B_THIGH_L);
+        float lk = useAgonyLeg ? agonyLegLinKeep : (useElevated ? legLinKeep : linKeep);
+        float ak = useAgonyLeg ? agonyLegAngKeep : (useElevated ? legAngKeep : angKeep);
+        rig.bodies[i].v = rig.bodies[i].v * lk;
+        rig.bodies[i].omega = rig.bodies[i].omega * ak;
     }
 
     // 9. Energy-based sleep detector after RestDelayMs
@@ -874,7 +944,8 @@ inline void stepRigidBodySubstep(Rig& rig, const RbConfig& cfg, float h, int hp,
             else       { if (as > maxExtAngSq) maxExtAngSq = as; }
             if (b.grounded) ++groundedBodies;
         }
-        if (coreSupported && groundedBodies >= 2 && maxLinSq < 0.08f * 0.08f &&
+        if (coreSupported && (!elevatedLimb || activeAge >= 7.5f) && groundedBodies >= 2 &&
+            maxLinSq < 0.08f * 0.08f &&
             maxCoreAngSq < 0.24f * 0.24f && maxExtAngSq < 0.40f * 0.40f) {
             rig.sleepAccum += h;
             if (rig.sleepAccum >= 0.35f) putRigToSleep(rig);
@@ -882,7 +953,8 @@ inline void stepRigidBodySubstep(Rig& rig, const RbConfig& cfg, float h, int hp,
             rig.sleepAccum = fmaxf(0.f, rig.sleepAccum - 0.5f * h);
         }
     }
-    if (activeAge >= (coreSupported ? 8.5f : 14.0f)) {
+    float totalActive = activeAge + (rig.wokenFromSleep ? 0.f : rig.opening.time);
+    if (totalActive >= (coreSupported ? 8.5f : 14.0f)) {
         putRigToSleep(rig);
     }
 }
