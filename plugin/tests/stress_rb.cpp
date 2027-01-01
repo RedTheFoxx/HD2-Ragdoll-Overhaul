@@ -1262,7 +1262,7 @@ static void testSurfaceReleaseAndDetach() {
         pos[18] = { 0.26f, 0.92f, 0.22f};
         Rig rig{};
         assert(initRigFromGraphicBones(rig, exprCfg, 3001, 3001u, HIT_TORSO, {0.f, 0.f, 1.f}, pos, rot, {0.f, 0.f, 0.3f}));
-        for (int f = 0; f < 480; ++f) {
+        for (int f = 0; f < 540; ++f) {
             advanceRigFrame(rig, exprCfg, 1.f / 60.f, 0, 100, sweepFn, &tableSweep, 1);
             checkRigSanity(rig, 0.05f);
         }
@@ -2114,6 +2114,199 @@ static void testMarkedAgonyAmplitude() {
     std::printf("PASS marked agony amplitude (DRAW knee lift, WRITHE/PROP settle, 40-kill dramatic opener & zero duplicates)\n");
 }
 
+static void testAdvancedEnrichments() {
+    RbConfig cfg = defaultRbCfg();
+    cfg.gravityPercent = 135;
+    cfg.hitForcePercent = 75;
+    cfg.groundFriction = 85;
+    cfg.reboundPercent = 10;
+    cfg.restDelayMs = 2400;
+    cfg.jointResistance = 68;
+    cfg.relaxMs = 900;
+    cfg.euphoriaStrength = 95;
+    cfg.stumbleStep = 85;
+    cfg.braceStrength = 90;
+    cfg.footPlantMs = 440;
+    cfg.reactionMode = 3;
+    cfg.reactionStrength = 90;
+    cfg.reactionMs = 5200;
+
+    Vec3 pos[NUM_BONES]{};
+    Quat rot[NUM_BONES]{};
+    buildCanonicalSkeleton(pos, rot);
+    MockWorld mw{ENV_FLAT_GROUND, 0.f};
+
+    auto checkPlane = [](Vec3 start, Vec3 end, float radius, Vec3 n, float d, WorldHit& best, float& bestT) {
+        n = normalizeSafe(n, {0.f, 1.f, 0.f});
+        float sD = dot(start, n) - (d + radius);
+        float eD = dot(end, n) - (d + radius);
+        if (eD < 0.f) {
+            float tH = (sD > 0.f && (sD - eD) > 1.e-6f) ? clampf(sD / (sD - eD), 0.f, 1.f) : 0.f;
+            if (tH <= bestT) {
+                Vec3 hp = lerpVec(start, end, tH);
+                float dF = dot(hp, n) - (d + radius);
+                if (dF < 0.f) hp -= n * dF;
+                best = {true, false, 21, hp + n * 0.001f, n};
+                bestT = tH;
+            }
+        }
+    };
+
+    // 1. Live wall slump: full-height vertical wall at z = -0.55 behind soldier shot frontally
+    {
+        auto wallSweep = [&](void*, Vec3 start, Vec3 delta, float radius, bool) -> WorldHit {
+            Vec3 end = start + delta;
+            WorldHit best{false, false, 21, end, {0.f, 1.f, 0.f}};
+            float bestT = 2.f;
+            checkPlane(start, end, radius, {0.f, 1.f, 0.f}, 0.f, best, bestT);
+            checkPlane(start, end, radius, {0.f, 0.f, 1.f}, -0.55f, best, bestT);
+            return best;
+        };
+        auto sweepFn = [](void* ctx, Vec3 s, Vec3 d, float r, bool w) -> WorldHit {
+            return (*static_cast<decltype(wallSweep)*>(ctx))(ctx, s, d, r, w);
+        };
+        Rig r{};
+        assert(initRigFromGraphicBones(r, cfg, 9101, 9101u, HIT_TORSO, {0.f, 0.f, -1.f}, pos, rot, {}));
+        r.archetype = ARCH_KNOCKBACK;
+        applyHitSlotToRig(r, cfg, 2, {0.f, 0.f, -45.f}, 0.085f);
+        float minZ = 10.f;
+        for (int f = 0; f < 660; ++f) {
+            advanceRigFrame(r, cfg, 1.f / 60.f, 0, 100, sweepFn, &wallSweep, 1);
+            checkRigSanity(r, 0.05f);
+            minZ = fminf(minZ, r.bodies[B_PELVIS].x.z);
+        }
+        assert(r.nearWall && r.hasEnvSurface && minZ > -0.55f && r.bodies[B_PELVIS].x.y < 0.30f && r.asleep);
+    }
+
+    // 2. Low-obstacle vault / topple over a 0.70m barrier at z = 0.35
+    {
+        auto barrierSweep = [&](Vec3 start, Vec3 delta, float radius) -> WorldHit {
+            Vec3 end = start + delta;
+            WorldHit best{false, false, 21, end, {0.f, 1.f, 0.f}};
+            float bestT = 2.f;
+            checkPlane(start, end, radius, {0.f, 1.f, 0.f}, 0.f, best, bestT);
+            if (end.z >= 0.35f - radius && end.z <= 0.55f + radius && end.y - radius < 0.70f) {
+                if (start.y >= 0.68f) checkPlane(start, end, radius, {0.f, 1.f, 0.f}, 0.70f, best, bestT);
+                else if (start.z < 0.35f) checkPlane(start, end, radius, {0.f, 0.f, -1.f}, -0.35f, best, bestT);
+            }
+            return best;
+        };
+        auto sweepFn = [](void* ctx, Vec3 s, Vec3 d, float r, bool) -> WorldHit {
+            return (*static_cast<decltype(barrierSweep)*>(ctx))(s, d, r);
+        };
+        Rig r{};
+        assert(initRigFromGraphicBones(r, cfg, 9102, 9102u, HIT_TORSO, {0.f, 0.f, 1.f}, pos, rot, {0.f, 0.f, 2.5f}));
+        applyHitSlotToRig(r, cfg, 2, {0.f, 0.f, 45.f}, 0.085f);
+        float maxThoraxZ = 0.f;
+        for (int f = 0; f < 660; ++f) {
+            advanceRigFrame(r, cfg, 1.f / 60.f, 0, 100, sweepFn, &barrierSweep, 1);
+            checkRigSanity(r, 0.05f);
+            maxThoraxZ = fmaxf(maxThoraxZ, r.bodies[B_THORAX].x.z);
+        }
+        assert(!r.nearWall && maxThoraxZ > 0.35f && r.asleep);
+    }
+
+    // 3. Running biomechanical trip (shot in leg while sprinting)
+    {
+        Rig r{};
+        assert(initRigFromGraphicBones(r, cfg, 9103, 9103u, HIT_LEG_A, {0.f, 0.f, 1.f}, pos, rot, {0.f, 0.f, 2.6f}));
+        assert(r.wasRunning);
+        applyHitSlotToRig(r, cfg, 11, {8.f, 0.f, 40.f}, 0.085f);
+        assert(r.tripTimer > 0.f);
+        float startZ = r.bodies[B_PELVIS].x.z;
+        for (int f = 0; f < 660; ++f) {
+            advanceRigFrame(r, cfg, 1.f / 60.f, 0, 100, mockWorldSweep, &mw, 1);
+            checkRigSanity(r, 0.05f);
+        }
+        assert(r.bodies[B_PELVIS].x.z > startZ + 0.65f && r.asleep && r.bodies[B_PELVIS].x.y < 0.30f);
+    }
+
+    // 4. Coup de grace & multi-shot flinch during ground agony
+    {
+        Rig rHead{};
+        assert(initRigFromGraphicBones(rHead, cfg, 9104, 9104u, HIT_TORSO, {0.f, 0.f, -1.f}, pos, rot, {}));
+        rHead.gesture = CLUTCH;
+        rHead.landed = 0.01f;
+        rHead.lastSupport = 0.01f;
+        rHead.age = 1.6f;
+        applyHitSlotToRig(rHead, cfg, 3, {0.f, 0.f, -45.f}, 0.085f);
+        assert(rHead.stopped && rHead.gesture == STILL && rHead.vitality == 0.f && rHead.archetype == ARCH_DROP);
+
+        Rig rFlinch{};
+        assert(initRigFromGraphicBones(rFlinch, cfg, 9105, 9105u, HIT_TORSO, {0.f, 0.f, -1.f}, pos, rot, {}));
+        rFlinch.gesture = CLUTCH;
+        rFlinch.landed = 0.01f;
+        rFlinch.lastSupport = 0.01f;
+        rFlinch.age = 1.6f;
+        applyHitSlotToRig(rFlinch, cfg, 2, {12.f, 0.f, -45.f}, 0.085f);
+        assert(rFlinch.flinchTimer > 0.f);
+        for (int f = 0; f < 420; ++f) {
+            advanceRigFrame(rFlinch, cfg, 1.f / 60.f, 0, 100, mockWorldSweep, &mw, 1);
+            checkRigSanity(rFlinch, 0.05f);
+        }
+        assert(rFlinch.stopped && rFlinch.asleep);
+    }
+
+    // 5. Prone CRAWL moves gently along heading & settles cleanly with final breath
+    {
+        Vec3 pPos[NUM_BONES]{};
+        Quat pRot[NUM_BONES]{};
+        buildCanonicalSkeleton(pPos, pRot);
+        Quat proneQ = quatFromAxisAngle({1.f, 0.f, 0.f}, 0.5f * PI_F);
+        for (int i = 0; i < NUM_BONES; ++i) {
+            pPos[i] = quatRotate(proneQ, pPos[i]) + Vec3{0.f, 0.26f, 0.f};
+            pRot[i] = proneQ;
+        }
+        Rig r{};
+        assert(initRigFromGraphicBones(r, cfg, 9106, 9106u, HIT_TORSO, {0.f, 0.f, 1.f}, pPos, pRot, {}));
+        r.gesture = CRAWL;
+        r.landed = 0.01f;
+        r.lastSupport = 0.01f;
+        Vec3 startP = r.bodies[B_PELVIS].x;
+        for (int f = 0; f < 570; ++f) {
+            advanceRigFrame(r, cfg, 1.f / 60.f, 0, 100, mockWorldSweep, &mw, 1);
+            checkRigSanity(r, 0.05f);
+        }
+        Vec3 d = r.bodies[B_PELVIS].x - startP;
+        float horizMove = sqrtf(d.x * d.x + d.z * d.z);
+        assert(r.reacted && horizMove >= 0.02f && horizMove <= 0.65f && r.asleep);
+    }
+
+    // 6. Height-aware blast comparison (low foot blast flips legs vs chest blast rolls/yaws)
+    {
+        Rig rLow{}, rHigh{};
+        assert(initRigFromGraphicBones(rLow, cfg, 9107, 9107u, HIT_BLAST, {0.f, 0.3f, 1.f}, pos, rot, {}));
+        assert(initRigFromGraphicBones(rHigh, cfg, 9108, 9107u, HIT_BLAST, {0.f, 0.f, 1.f}, pos, rot, {}));
+        applyHitSlotToRig(rLow, cfg, 12, {0.f, 220.f, 260.f}, 0.14f);
+        applyHitSlotToRig(rHigh, cfg, 2, {40.f, 10.f, 300.f}, 0.14f);
+        assert(fabsf(rLow.bodies[B_PELVIS].omega.x) > fabsf(rHigh.bodies[B_PELVIS].omega.x) + 1.0f);
+        assert(fabsf(rHigh.bodies[B_THORAX].omega.y) > fabsf(rLow.bodies[B_THORAX].omega.y) + 1.0f);
+        for (int f = 0; f < 420; ++f) {
+            advanceRigFrame(rLow, cfg, 1.f / 60.f, 0, 100, mockWorldSweep, &mw, 1);
+            advanceRigFrame(rHigh, cfg, 1.f / 60.f, 0, 100, mockWorldSweep, &mw, 1);
+            checkRigSanity(rLow, 0.05f);
+            checkRigSanity(rHigh, 0.05f);
+        }
+        assert(rLow.asleep && rHigh.asleep);
+    }
+
+    // 7. Descending stairs tumble triggers slopeTimer and stays stable
+    {
+        Rig r{};
+        assert(initRigFromGraphicBones(r, cfg, 9109, 9109u, HIT_TORSO, {0.f, 0.f, 1.f}, pos, rot, {0.f, 0.f, 2.0f}));
+        MockWorld stairs{ENV_STAIRS, 0.f};
+        bool sawSlope = false;
+        for (int f = 0; f < 480; ++f) {
+            advanceRigFrame(r, cfg, 1.f / 60.f, 0, 100, mockWorldSweep, &stairs, 1);
+            checkRigSanity(r, 0.05f);
+            if (r.slopeTimer > 0.f) sawSlope = true;
+        }
+        assert(sawSlope && r.bodies[B_PELVIS].x.y < 0.0f);
+    }
+
+    std::printf("PASS advanced enrichments (wall slump, vault, running trip, coup de grace/flinch, CRAWL, blasts, stairs)\n");
+}
+
 int main() {
     testLiesFlat();
     testObstacles();
@@ -2122,6 +2315,7 @@ int main() {
     testAgonyVarietyAndGestures();
     testFrontalShotDiversity();
     testMarkedAgonyAmplitude();
+    testAdvancedEnrichments();
     testProceduralDeathFramework();
     testLiveElasticActiveRagdoll();
     testSurfaceReleaseAndDetach();

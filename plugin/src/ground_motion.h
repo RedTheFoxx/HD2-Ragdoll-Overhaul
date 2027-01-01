@@ -6,7 +6,30 @@
 inline void groundMotion(Rig& r, const RbConfig& cfg) {
     r.agonyActive = false;
     if (cfg.reactionMode != 3 || !cfg.reactionStrength || r.stopped || r.wokenFromSleep || r.asleep) return;
-    if (r.inWater || r.gesture == STILL) { r.stopped = true; return; }
+    if (r.inWater) { r.stopped = true; return; }
+
+    // Follow-up shot recoil flinch during ground agony (before expiring).
+    if (r.flinchTimer > 0.f) {
+        r.flinchTimer = fmaxf(0.f, r.flinchTimer - (1.f / 120.f));
+        float fEnv = smoothStep(r.flinchTimer / 0.14f) * (cfg.reactionStrength * 0.01f);
+        r.agonyActive = true;
+        r.reacted = true;
+        setMotorEuler(r.joints[J_SPINE_LOW], 0.36f, 0.18f * r.asymmetry, 0.20f * r.asymmetry, 160.f * fEnv, 105.f * fEnv);
+        setMotorEuler(r.joints[J_SPINE_MID], 0.38f, 0.20f * r.asymmetry, 0.22f * r.asymmetry, 158.f * fEnv, 102.f * fEnv);
+        setMotorEuler(r.joints[J_NECK],      0.26f, 0.f, -0.32f * r.asymmetry, 65.f * fEnv, 38.f * fEnv);
+        setMotorEuler(r.joints[J_HEAD],      0.32f, 0.f, -0.40f * r.asymmetry, 48.f * fEnv, 28.f * fEnv);
+        for (int s = 0; s < 2; ++s) {
+            float inS = s ? -1.f : 1.f;
+            setMotorEuler(r.joints[s ? J_SHLDR_R : J_SHLDR_L], 0.72f, 0.56f * inS, -0.65f * inS, 120.f * fEnv, 78.f * fEnv);
+            setMotorEuler(r.joints[s ? J_ELBOW_R : J_ELBOW_L], 1.75f, 0.f, 0.f, 110.f * fEnv, 68.f * fEnv);
+        }
+        if (r.flinchTimer <= 0.f && r.bout >= r.agonyBouts) {
+            r.stopped = true;
+        }
+        return;
+    }
+
+    if (r.gesture == STILL) { r.stopped = true; return; }
     for (int i = 0; i < r.numContacts; i++) {
         const auto& c = r.contacts[i];
         bool floorCore = c.bodyId == B_PELVIS ||
@@ -79,7 +102,7 @@ inline void groundMotion(Rig& r, const RbConfig& cfg) {
     float prog = smoothStep(x / .60f) + painTremor;
     prog = clampf(prog, 0.f, 1.f);
     float tone = smoothStep(x / .16f) * smoothStep((1.f - x) / .32f) * force[k] * strength;
-    r.agonyActive = (x < .82f);
+    r.agonyActive = (x < .80f);
 
     bool prone = thorFwd.y < -.35f;
     bool supine = thorFwd.y > .35f;
@@ -146,6 +169,42 @@ inline void groundMotion(Rig& r, const RbConfig& cfg) {
             if (lack > 0.f) b.v += dir * (lack * .35f);
         }
         r.reacted = true;
+    };
+    auto assistCrawl = [&](float targetSpeed) {
+        if (!prone) return;
+        Vec3 fwdXZ = quatRotate(r.bodies[B_THORAX].q, {0, 1, 0});
+        fwdXZ.y = 0.f;
+        if (lenSq(fwdXZ) < 1.e-4f) return;
+        fwdXZ = normalizeSafe(fwdXZ, {0, 0, 1});
+        float spd = clampf(targetSpeed * effortWave(x) * strength, 0.f, 0.34f);
+        if (spd <= 1.e-4f) return;
+        for (int i = 0; i <= B_THORAX; ++i) {
+            auto& b = r.bodies[i];
+            float lack = spd - dot(b.v, fwdXZ);
+            if (lack > 0.f) b.v += fwdXZ * (lack * 0.22f);
+        }
+        r.reacted = true;
+    };
+    auto aimArmAtEnvSurface = [&](int s, float share) -> bool {
+        if (!r.hasEnvSurface || handGripping(s) || share <= 0.f || tone <= 1.e-4f) return false;
+        const RigidBody& thor = r.bodies[B_THORAX];
+        if (r.envSurfacePos.y < thor.x.y - 0.10f) return false;
+        int jSh = s ? J_SHLDR_R : J_SHLDR_L;
+        Vec3 shPivot = thor.x + quatRotate(thor.q, r.joints[jSh].rParent);
+        Vec3 toSurf = r.envSurfacePos - shPivot;
+        float d2 = lenSq(toSurf);
+        if (d2 < 0.01f || d2 > 0.72f * 0.72f) return false;
+        Quat qShRefW = quatMul(thor.q, r.joints[jSh].qParentRef);
+        Vec3 dirLocal = quatInvRotate(qShRefW, normalizeSafe(toSurf, {0, 1, 0}));
+        Quat qAim = quatFromTo({0, 1, 0}, dirLocal);
+        Quat qSw, qTw;
+        swingTwistDecompose(qAim, {0, 1, 0}, qSw, qTw);
+        Vec3 sw = quatToRotVec(qSw);
+        float tw = 2.f * atan2f(clampf(qTw.y, -1.f, 1.f), clampf(qTw.w, -1.f, 1.f));
+        driveTo(jSh, sw.x, sw.z, tw, 118.f, 76.f, share);
+        driveTo(jSh + 1, 0.58f, 0.f, 0.f, 92.f, 58.f, share);
+        driveTo(jSh + 2, -0.35f, 0.f, 0.f, 34.f, 18.f, share);
+        return true;
     };
 
     switch (curG) {
@@ -293,7 +352,9 @@ inline void groundMotion(Rig& r, const RbConfig& cfg) {
                 driveTo(J_SPINE_MID, -.14f, .12f * side, .16f * side, 114.f, 74.f, sMain);
                 driveTo(J_NECK, -.20f, 0.f, -.24f * inAct, 36.f, 22.f, sMain);
                 driveTo(J_HEAD, -.22f, 0.f, -.32f * inAct, 24.f, 14.f, sMain);
-                driveArm(active, 0.92f, .32f * inAct, -.22f * inAct, 0.55f, -0.75f, sMain);
+                if (!aimArmAtEnvSurface(active, sMain)) {
+                    driveArm(active, 0.92f, .32f * inAct, -.22f * inAct, 0.55f, -0.75f, sMain);
+                }
                 if (k == 0) driveLeg(1 - active, -.48f, 0.f, 0.f, .82f, -.16f, .65f);
             } else {
                 driveTo(J_SPINE_LOW, .26f, .10f * side, .14f * side, 124.f, 84.f, sMain);
@@ -359,7 +420,9 @@ inline void groundMotion(Rig& r, const RbConfig& cfg) {
             driveTo(J_SPINE_MID, .20f, -.18f * side, -.28f * side, 148.f, 102.f, sMain);
             driveTo(J_NECK, .22f, 0.f, -.42f * side, 56.f, 34.f, sMain);
             driveTo(J_HEAD, .26f, 0.f, -.52f * side, 40.f, 24.f, sMain);
-            driveArm(lead, 1.32f, -.25f * inLead, 0.f, .24f, -.42f, sMain);
+            if (!aimArmAtEnvSurface(lead, sMain)) {
+                driveArm(lead, 1.32f, -.25f * inLead, 0.f, .24f, -.42f, sMain);
+            }
             driveArm(oth, .32f, -.46f * inOth, 0.f, .44f, -.16f, sMain * .75f);
             if (k == 0) driveLeg(oth, -.65f, -.16f * inOth, 0.f, 1.12f, -.22f, .78f);
             break;
@@ -395,11 +458,61 @@ inline void groundMotion(Rig& r, const RbConfig& cfg) {
             driveTo(J_NECK, prone ? -.30f : .26f, 0.f, .38f * side, 62.f, 38.f, sMain);
             driveTo(J_HEAD, prone ? -.34f : .30f, 0.f, .46f * side, 44.f, 26.f, sMain);
             driveArm(propArm, .96f, -.28f * inProp, -.24f * inProp, 1.18f, -.45f, sMain);
-            driveArm(othArm, .78f, .62f * inOth, -.74f * inOth, 1.62f, .32f, sMain * .85f);
+            if (!aimArmAtEnvSurface(othArm, sMain * .85f)) {
+                driveArm(othArm, .78f, .62f * inOth, -.74f * inOth, 1.62f, .32f, sMain * .85f);
+            }
             driveLeg(othArm, -1.05f, prone ? -.36f * inOth : -.18f * inOth, 0.f, 1.56f, -.28f, sMain * .90f);
+            break;
+        }
+        case CRAWL: {
+            // Slow prone crawl attempt: reach forward, bend opposite leg, drag torso a few cm, then collapse.
+            int reachArm = leadSide, pushLeg = 1 - leadSide;
+            int dragArm = 1 - leadSide;
+            float inReach = reachArm ? -1.f : 1.f;
+            float inDrag = dragArm ? -1.f : 1.f;
+            float inPush = pushLeg ? -1.f : 1.f;
+            if (!prone && k == 0) {
+                assistRoll(3.6f, -.25f, side);
+            } else if (prone) {
+                assistCrawl(0.32f);
+            }
+            float sMain = k == 0 ? 1.f : k == 1 ? .82f : .56f;
+            float pullEl = 0.35f + 0.72f * smoothStep((x - 0.30f) / 0.50f);
+            driveTo(J_SPINE_LOW, prone ? -.16f : .20f, .14f * side, .22f * side, 152.f, 108.f, sMain);
+            driveTo(J_SPINE_MID, prone ? -.18f : .22f, .16f * side, .26f * side, 148.f, 104.f, sMain);
+            driveTo(J_NECK, prone ? -.24f : .18f, 0.f, .28f * side, 56.f, 34.f, sMain);
+            driveTo(J_HEAD, prone ? -.26f : .22f, 0.f, .34f * side, 40.f, 24.f, sMain);
+            driveArm(reachArm, 1.38f, -.22f * inReach, -.16f * inReach, pullEl, -.38f, sMain);
+            driveArm(dragArm, .45f, .48f * inDrag, -.32f * inDrag, 1.15f, .18f, sMain * .75f);
+            driveLeg(pushLeg, -.95f, prone ? -.38f * inPush : -.18f * inPush, 0.f, 1.48f, -.28f, sMain * .92f);
             break;
         }
         default:
             break;
+    }
+
+    // "Dernier souffle": final bout release gently lolls head, wrists, ankles, and any arm pinned on chest.
+    if (k == maxBouts - 1 && x >= 0.68f && x < 1.0f && curG != STILL) {
+        float lb = smoothStep((x - 0.68f) / 0.24f) * smoothStep((1.f - x) / 0.12f) * strength;
+        if (lb > 1.e-4f) {
+            setMotorEuler(r.joints[J_NECK], 0.14f, 0.08f * (r.headRestTurn >= 0.f ? 1.f : -1.f),
+                          r.headRestTurn * 0.55f, 28.f * lb, 16.f * lb);
+            setMotorEuler(r.joints[J_HEAD], 0.24f, 0.10f * (r.headRestTurn >= 0.f ? 1.f : -1.f),
+                          r.headRestTurn, 28.f * lb, 16.f * lb);
+            for (int s = 0; s < 2; ++s) {
+                setMotorEuler(r.joints[s ? J_WRIST_R : J_WRIST_L], r.wristRestCurl[s], 0.f, 0.f, 22.f * lb, 10.f * lb);
+                setMotorEuler(r.joints[s ? J_ANKLE_R : J_ANKLE_L], 0.12f + r.ankleRestTilt[s], 0.f, r.ankleRestTilt[s] * 0.5f, 22.f * lb, 10.f * lb);
+                if (!handGripping(s)) {
+                    int hId = s ? B_HAND_R : B_HAND_L;
+                    Vec3 dChest = r.bodies[hId].x - r.bodies[B_THORAX].x;
+                    float horizDistSq = dChest.x * dChest.x + dChest.z * dChest.z;
+                    if (horizDistSq < 0.24f * 0.24f && dChest.y > -0.05f) {
+                        float outS = s ? 1.f : -1.f;
+                        setMotorEuler(r.joints[s ? J_SHLDR_R : J_SHLDR_L], 0.18f, 0.45f * outS, 0.f, 24.f * lb, 14.f * lb);
+                        setMotorEuler(r.joints[s ? J_ELBOW_R : J_ELBOW_L], 0.35f, 0.f, 0.f, 20.f * lb, 12.f * lb);
+                    }
+                }
+            }
+        }
     }
 }

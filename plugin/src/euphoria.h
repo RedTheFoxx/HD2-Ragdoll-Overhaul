@@ -141,7 +141,8 @@ inline void updateEuphoria(Rig& rig, const RbConfig& cfg, float h, int hp, int m
     if (cfg.jointResistance > 0 && t < relaxS &&
         rig.archetype != ARCH_DROP && rig.hitZone != HIT_HEAD && rig.vitality > 0.15f) {
         float springFrac = smoothStep(1.f - t / relaxS);
-        float resTone = springFrac * groundFade * (cfg.jointResistance * 0.01f) * clampf(rig.vitality, 0.4f, 1.f);
+        float slopeMul = (rig.slopeTimer > 0.f) ? 0.40f : 1.0f;
+        float resTone = springFrac * groundFade * slopeMul * (cfg.jointResistance * 0.01f) * clampf(rig.vitality, 0.4f, 1.f);
         for (int idx = 0; idx < NUM_JOINTS; ++idx) {
             Joint& j = rig.joints[idx];
             Quat qJA = quatMul(rig.bodies[j.parent].q, j.qParentRef);
@@ -183,23 +184,44 @@ inline void updateEuphoria(Rig& rig, const RbConfig& cfg, float h, int hp, int m
     Vec3 pelvSide = quatRotate(pelv.q, {1.f, 0.f, 0.f});
     Vec3 pelvFwd = quatRotate(pelv.q, {0.f, 0.f, 1.f});
 
-    // Blast reaction: involuntary tuck/brace for first 0.45s then relax.
+    // Blast reaction: involuntary mid-air tuck/brace for first 0.45s then relax.
     if (arch == ARCH_BLAST || zone == HIT_BLAST) {
         if (eup > 0.f && t < 0.45f) {
             float bt = smoothStep(1.f - t / 0.45f) * eup * 0.55f;
             setMotorEuler(rig.joints[J_SPINE_LOW], 0.28f, 0.f, 0.f, 75.f * bt, 38.f * bt);
             setMotorEuler(rig.joints[J_SPINE_MID], 0.28f, 0.f, 0.f, 75.f * bt, 38.f * bt);
+            setMotorEuler(rig.joints[J_HEAD],      0.28f, 0.f, (rig.asymmetry >= 0.f ? 0.22f : -0.22f), 45.f * bt, 22.f * bt);
             setMotorEuler(rig.joints[J_SHLDR_L],   0.75f,  0.42f, -0.35f, 55.f * bt, 28.f * bt);
             setMotorEuler(rig.joints[J_ELBOW_L],   1.35f,  0.f,    0.f,   55.f * bt, 24.f * bt);
             setMotorEuler(rig.joints[J_SHLDR_R],   0.75f, -0.42f,  0.35f, 55.f * bt, 28.f * bt);
             setMotorEuler(rig.joints[J_ELBOW_R],   1.35f,  0.f,    0.f,   55.f * bt, 24.f * bt);
+            setMotorEuler(rig.joints[J_HIP_L],    -0.52f, -0.10f,  0.f,   58.f * bt, 32.f * bt);
+            setMotorEuler(rig.joints[J_KNEE_L],    0.92f,  0.f,    0.f,   58.f * bt, 30.f * bt);
+            setMotorEuler(rig.joints[J_HIP_R],    -0.52f,  0.10f,  0.f,   58.f * bt, 32.f * bt);
+            setMotorEuler(rig.joints[J_KNEE_R],    0.92f,  0.f,    0.f,   58.f * bt, 30.f * bt);
         }
         return;
     }
 
-    float toneDur = clampf(rig.choreographyDur > 0.1f ? rig.choreographyDur : 0.90f, 0.65f, 1.15f);
-    float muscleTone = (eup > 0.f && !rig.inWater) ? smoothStep(1.f - t / toneDur) * eup : 0.f;
+    float baseDur = rig.choreographyDur > 0.1f ? rig.choreographyDur : 0.90f;
+    float tierMul = (rig.impactTier == 0) ? 1.12f : (rig.impactTier == 2 ? 0.85f : 1.0f);
+    float toneDur = clampf(baseDur * tierMul, 0.60f, 1.25f);
+    float slopeMul = (rig.slopeTimer > 0.f) ? 0.40f : 1.0f;
+    float muscleTone = (eup > 0.f && !rig.inWater) ? smoothStep(1.f - t / toneDur) * eup * slopeMul : 0.f;
     if (rig.stepActive) rig.stepTimer += h;
+
+    // Live wall-slump reflex: fold seated downward along a nearby full-height wall before tipping sideways.
+    if (rig.nearWall && !rig.landed && t < 0.65f && muscleTone > 0.12f) {
+        float ws = smoothStep(1.f - t / 0.65f) * muscleTone;
+        setMotorEuler(rig.joints[J_HIP_L],     -0.68f, -0.12f, 0.f, 92.f * ws, 64.f * ws);
+        setMotorEuler(rig.joints[J_KNEE_L],     1.24f,  0.f,   0.f, 92.f * ws, 62.f * ws);
+        setMotorEuler(rig.joints[J_HIP_R],     -0.58f,  0.12f, 0.f, 90.f * ws, 62.f * ws);
+        setMotorEuler(rig.joints[J_KNEE_R],     1.15f,  0.f,   0.f, 90.f * ws, 60.f * ws);
+        setMotorEuler(rig.joints[J_SPINE_LOW],  0.26f,  0.10f * rig.asymmetry, 0.f, 82.f * ws, 56.f * ws);
+        setMotorEuler(rig.joints[J_SPINE_MID],  0.24f,  0.10f * rig.asymmetry, 0.f, 80.f * ws, 54.f * ws);
+        setMotorEuler(rig.joints[J_NECK],       0.24f,  0.f,   0.f, 40.f * ws, 20.f * ws);
+        setMotorEuler(rig.joints[J_HEAD],       0.32f,  0.f,   0.f, 34.f * ws, 16.f * ws);
+    }
 
     Vec3 horizVel{vCom.x, 0.f, vCom.z};
     Vec3 moveDir = (lenSq(horizVel) > 0.04f)
@@ -475,7 +497,8 @@ inline void updateEuphoria(Rig& rig, const RbConfig& cfg, float h, int hp, int m
                                  !limpArm && !injuredClutch && (rig.armReflex == 4) && (t < 0.65f);
             bool sideSlumpUpper = (arch == ARCH_SIDE_SLUMP) && !limpArm && (t < 0.72f) &&
                                   (s != ((rig.asymmetry >= 0.f) ? 1 : 0));
-            bool faceplantBrace = (arch == ARCH_FACEPLANT) && !limpArm && braceScale > 0.f && (t < 0.85f);
+            bool faceplantBrace = (arch == ARCH_FACEPLANT || rig.tripTimer > 0.f || (rig.wasRunning && t < 0.45f && !rig.landed)) &&
+                                  !limpArm && braceScale > 0.f && (t < 0.85f);
 
             if (faceplantBrace) {
                 Vec3 fwdReach = normalizeSafe(pelvFwd * 0.85f + Vec3{0.f, -0.78f, 0.f} + pelvSide * (s == 0 ? -0.28f : 0.28f), {0.f, -1.f, 0.f});

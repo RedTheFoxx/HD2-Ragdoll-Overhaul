@@ -538,6 +538,15 @@ inline void refreshWorldContacts(Rig& rig, const RbConfig& cfg,
             pr.safePos = hit.safePos;
             ++rig.worldContactCount;
 
+            if (!hit.water && fabsf(n.y) < 0.45f &&
+                (pr.bodyId == B_HAND_L || pr.bodyId == B_HAND_R ||
+                 pr.bodyId == B_FARM_L || pr.bodyId == B_FARM_R ||
+                 pr.bodyId == B_UARM_L || pr.bodyId == B_UARM_R)) {
+                rig.hasEnvSurface = true;
+                rig.envSurfacePos = hit.safePos;
+                rig.envSurfaceNormal = n;
+            }
+
             if (!restingProbe && !rig.thudPlayed && pr.bodyId <= B_HEAD) {
                 Vec3 vPt = b.v + cross(b.omega, quatRotate(b.q, pr.localOffset));
                 if (dot(vPt, n) < -2.7f) rig.pendingThud = true;
@@ -575,9 +584,62 @@ inline void putRigToSleep(Rig& rig) {
     }
 }
 
+inline void probeLiveWall(Rig& rig, WorldSweepFn sweep, void* ctx) {
+    rig.wallProbed = true;
+    if (!sweep || rig.hitZone == HIT_HEAD || rig.hitZone == HIT_BLAST) return;
+    if (rig.bodies[B_PELVIS].x.y < 0.50f) return;
+
+    Vec3 origin{rig.bodies[B_PELVIS].x.x, rig.bodies[B_PELVIS].x.y + 0.32f, rig.bodies[B_PELVIS].x.z};
+    Vec3 pelvVXZ{rig.bodies[B_PELVIS].v.x, 0.f, rig.bodies[B_PELVIS].v.z};
+    Vec3 hitXZ{rig.hitDir.x, 0.f, rig.hitDir.z};
+    Vec3 fallDirXZ = (lenSq(pelvVXZ) > 0.09f) ? normalizeSafe(pelvVXZ, {0.f, 0.f, 1.f})
+                   : (lenSq(hitXZ) > 1.e-4f) ? normalizeSafe(hitXZ, {0.f, 0.f, 1.f})
+                   : normalizeSafe(quatRotate(rig.bodies[B_PELVIS].q, {0.f, 0.f, -1.f}), {0.f, 0.f, -1.f});
+    fallDirXZ.y = 0.f;
+    fallDirXZ = normalizeSafe(fallDirXZ, {0.f, 0.f, 1.f});
+
+    float bestDist = 1.16f;
+    bool foundWall = false;
+    Vec3 bestPt{}, bestN{};
+    for (int k = 0; k < 6; ++k) {
+        float ang = float(k) * (2.f * PI_F / 6.f);
+        Vec3 dir{cosf(ang), 0.f, sinf(ang)};
+        WorldHit hChest = sweep(ctx, origin, dir * 1.15f, 0.13f, false);
+        if (!hChest.hit || hChest.water || fabsf(hChest.normal.y) >= 0.35f) continue;
+        Vec3 candN = normalizeSafe({hChest.normal.x, 0.f, hChest.normal.z}, dir * -1.f);
+        float perpDist = dot(origin - hChest.safePos, candN);
+        if (perpDist < 0.18f || perpDist > 1.05f || perpDist >= bestDist) continue;
+        // Confirm full-height wall at head height so low crates/tables trigger vault instead of wall slump.
+        Vec3 perpDelta = candN * -(perpDist + 0.25f);
+        WorldHit hHead = sweep(ctx, {origin.x, origin.y + 0.35f, origin.z}, perpDelta, 0.12f, false);
+        if (!hHead.hit || hHead.water || dot(hHead.normal, candN) <= 0.80f) continue;
+        Vec3 intoWall{-candN.x, 0.f, -candN.z};
+        if (dot(fallDirXZ, intoWall) <= 0.15f) continue;
+
+        bestDist = perpDist;
+        bestPt = hChest.safePos;
+        bestN = candN;
+        foundWall = true;
+    }
+
+    if (!foundWall) return;
+    rig.nearWall = true;
+    rig.wallPoint = bestPt;
+    rig.wallNormal = bestN;
+    rig.wallDist = bestDist;
+    rig.hasEnvSurface = true;
+    rig.envSurfacePos = bestPt;
+    rig.envSurfaceNormal = bestN;
+}
+
 inline void stepRigidBodySubstep(Rig& rig, const RbConfig& cfg, float h, int hp, int maxHp,
-                                   bool doCollision, WorldSweepFn sweep, void* ctx) {
+                                 bool doCollision, WorldSweepFn sweep, void* ctx) {
     if (rig.asleep) return;
+
+    if (!rig.wallProbed && !rig.opening.active && !rig.wokenFromSleep &&
+        !rig.inWater && rig.age < 0.08f && sweep) {
+        probeLiveWall(rig, sweep, ctx);
+    }
 
     Vec3 vPre[NUM_BODIES], wPre[NUM_BODIES];
     for (int i = 0; i < NUM_BODIES; ++i) {
@@ -737,6 +799,64 @@ inline void stepRigidBodySubstep(Rig& rig, const RbConfig& cfg, float h, int hp,
         }
     }
 
+    // 7a0. Low-obstacle vault/topple, steep slope/stairs tumble & running trip foot brake
+    if (rig.tripTimer > 0.f) {
+        rig.tripTimer = fmaxf(0.f, rig.tripTimer - h);
+        int footId = rig.tripFoot ? B_FOOT_R : B_FOOT_L;
+        int shinId = rig.tripFoot ? B_SHIN_R : B_SHIN_L;
+        rig.bodies[footId].v.x *= 0.72f;
+        rig.bodies[footId].v.z *= 0.72f;
+        rig.bodies[shinId].v.x *= 0.78f;
+        rig.bodies[shinId].v.z *= 0.78f;
+    }
+
+    bool startedUpright = (rig.initPelvisY - rig.initFootY > 0.45f);
+    bool onSteepSlopeOrStair = startedUpright &&
+                               (rig.bodies[B_PELVIS].x.y < rig.initFootY - 0.05f &&
+                                rig.bodies[B_PELVIS].v.y < -0.35f);
+    for (int c = 0; c < rig.numContacts; ++c) {
+        const WorldContact& wc = rig.contacts[c];
+        bool slopeFace = (wc.bodyId <= B_THORAX || wc.bodyId == B_THIGH_L || wc.bodyId == B_THIGH_R) &&
+                         wc.normal.y >= 0.40f && wc.normal.y <= 0.85f;
+        bool lowerTread = startedUpright && (wc.normal.y > 0.55f) && (wc.planePoint.y < rig.initFootY - 0.14f);
+        if (slopeFace || lowerTread) {
+            onSteepSlopeOrStair = true;
+            break;
+        }
+    }
+    if (onSteepSlopeOrStair) rig.slopeTimer = 0.45f;
+    else rig.slopeTimer = fmaxf(0.f, rig.slopeTimer - h);
+
+    if (!rig.landed && rig.age < 0.90f && !rig.inWater && !rig.wokenFromSleep && rig.numContacts > 0) {
+        for (int c = 0; c < rig.numContacts; ++c) {
+            const WorldContact& wc = rig.contacts[c];
+            bool lowBody = (wc.bodyId == B_PELVIS || wc.bodyId >= B_THIGH_L);
+            if (!lowBody || fabsf(wc.normal.y) >= 0.45f) continue;
+            bool upperBlocked = false;
+            for (int k = 0; k < rig.numContacts; ++k) {
+                const WorldContact& c2 = rig.contacts[k];
+                if ((c2.bodyId == B_THORAX || c2.bodyId == B_HEAD) &&
+                    dot(c2.normal, wc.normal) > 0.65f) {
+                    upperBlocked = true;
+                    break;
+                }
+            }
+            if (upperBlocked) continue;
+            Vec3 intoObs{-wc.normal.x, 0.f, -wc.normal.z};
+            if (lenSq(intoObs) < 1.e-4f) continue;
+            intoObs = normalizeSafe(intoObs, {0.f, 0.f, 1.f});
+            float inSpd = dot(rig.bodies[B_THORAX].v, intoObs);
+            if (inSpd > 0.50f) {
+                Vec3 pivotAxis = normalizeSafe(cross({0.f, 1.f, 0.f}, intoObs), {1.f, 0.f, 0.f});
+                float addW = clampf(inSpd * 4.5f * h, 0.f, 0.14f);
+                rig.bodies[B_THORAX].omega  = limitVec(rig.bodies[B_THORAX].omega  + pivotAxis * addW, 28.f);
+                rig.bodies[B_ABDOMEN].omega = limitVec(rig.bodies[B_ABDOMEN].omega + pivotAxis * (addW * 0.75f), 28.f);
+                rig.bodies[B_THORAX].v = limitVec(rig.bodies[B_THORAX].v + intoObs * (0.6f * h), 25.f);
+                break;
+            }
+        }
+    }
+
     // 7a. Hang / snag detector: progressively slip and detach bodies clinging to walls, tables or ledges
     bool pelvGr = rig.bodies[B_PELVIS].grounded;
     bool abdGr  = rig.bodies[B_ABDOMEN].grounded;
@@ -834,8 +954,10 @@ inline void stepRigidBodySubstep(Rig& rig, const RbConfig& cfg, float h, int hp,
                 elevatedLimb = true;
                 if (tentedKnee && hasRollAxis && lenSq(thigh.v) < 0.12f && lenSq(shin.v) < 0.12f) {
                     float sign = s ? -1.f : 1.f;
-                    thigh.omega = limitVec(thigh.omega + rollAxis * (sign * 4.0f * h), 28.f);
-                    shin.omega  = limitVec(shin.omega  + rollAxis * (sign * 2.5f * h), 28.f);
+                    thigh.omega = limitVec(thigh.omega + rollAxis * (sign * 4.5f * h), 28.f);
+                    shin.omega  = limitVec(shin.omega  + rollAxis * (sign * 2.8f * h), 28.f);
+                    Vec3 extAxis = normalizeSafe(quatRotate(thigh.q, {-1.f, 0.f, 0.f}), {-1.f, 0.f, 0.f});
+                    shin.omega  = limitVec(shin.omega  + extAxis * (7.5f * h), 28.f);
                 }
                 if (upturnedBoot && lenSq(shin.v) < 0.16f) {
                     Vec3 extAxis = normalizeSafe(quatRotate(thigh.q, {-1.f, 0.f, 0.f}), {-1.f, 0.f, 0.f});
@@ -854,6 +976,8 @@ inline void stepRigidBodySubstep(Rig& rig, const RbConfig& cfg, float h, int hp,
         float rDamp = b.grounded ? rollBase : (rollBase * 0.45f);
         if (rig.agonyActive) {
             rDamp *= (i <= B_THORAX) ? 0.35f : (i >= B_THIGH_L ? 0.88f : 0.65f);
+        } else if (rig.slopeTimer > 0.f && lenSq(rig.bodies[B_PELVIS].v) > 0.25f) {
+            rDamp *= 0.55f;
         } else if (!(elevatedLimb && i >= B_THIGH_L) && lenSq(b.v) < 0.09f && lenSq(b.omega) < 2.25f) {
             rDamp *= 2.2f;
         }
